@@ -22,6 +22,17 @@ final class AudioHost: ObservableObject {
         settings[slot] = value
     }
 
+    func configureScene(_ values: [SlotSettings]) {
+        guard values.count == 4, values.allSatisfy({ $0.inputDb.isFinite && $0.outputDb.isFinite }) else { return }
+        if let audio, let engine = remote_audio_engine(audio) {
+            let enabled = values.map { Int32($0.enabled ? 1 : 0) }
+            let input = values.map { $0.inputDb }
+            let output = values.map { $0.outputDb }
+            guard nam_engine_configure_scene(engine, enabled, input, output) == 0 else { message = "Scene update failed"; return }
+        }
+        settings = values
+    }
+
     private func observeSession() {
         guard observers.isEmpty else { return }
         for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
