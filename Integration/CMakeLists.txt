@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(NamIntegration LANGUAGES C CXX)
+include(../cmake/NAMCore.cmake)
+add_executable(nam_smoke ../Tests/DSP/NAMSmoke.cpp)
+target_include_directories(nam_smoke PRIVATE ../Engine/DSP)
+target_link_libraries(nam_smoke PRIVATE namcore)

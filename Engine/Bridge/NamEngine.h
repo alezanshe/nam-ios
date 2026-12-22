@@ -1,0 +1,17 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct NamEngine NamEngine;
+NamEngine* nam_engine_create(double rate,int maxFrames);
+void nam_engine_destroy(NamEngine* engine);
+int nam_engine_load(NamEngine* engine,unsigned slot,const char* path);
+int nam_engine_load_ir(NamEngine* engine,const char* path);
+int nam_engine_configure(NamEngine* engine,unsigned slot,int enabled,float inputDb,float outputDb);
+int nam_engine_swap(NamEngine* engine,unsigned a,unsigned b);
+int nam_engine_gate(NamEngine* engine,int mode,float threshold);
+void nam_engine_process(NamEngine* engine,float* data,uint32_t frames);
+#ifdef __cplusplus
+}
+#endif

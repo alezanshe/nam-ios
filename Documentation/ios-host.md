@@ -1,0 +1,2 @@
+# iOS host
+AudioHost is a first Swift integration of the C ABI. It requires USB input and output to avoid accidental acoustic feedback. It requests 48 kHz / 64 frames but reads actual session values. Files are copied from security-scoped URLs into Application Support before loading. Imports are currently session-only mappings; persistence, cleanup, interruptions and route-change handling are required before RC. The host is not yet wired to SwiftUI or linked in XcodeGen. Do not run on hardware before route-change safety and build validation.
