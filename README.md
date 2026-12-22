@@ -1,27 +1,32 @@
 # NAM iOS
 
-Native offline guitar modeler for iPhone and iPad.
+Native, offline guitar modeler for iPhone and iPad (iOS 17+).
 
-## MVP requirements
-- USB full-duplex audio (reference hardware: UA Volt 176).
-- Built-in noise gate with Soft, Hard and Bypass modes.
-- Four independent, reorderable serial NAM slots, targeting Full A2 support and simultaneous operation subject to hardware benchmarks.
-- Independent optional WAV IR convolver after NAM slots.
-- CoreMIDI: CC, PC, MIDI Learn, expression and scene switching.
-- Local presets and eight scenes per preset.
+## Signal path
 
-## Architecture
-SwiftUI frontend, Objective-C++ bridge, C++ DSP, RemoteIO audio backend, CoreMIDI, XcodeGen project configuration. No cloud dependency.
+USB input 1 or 2 → Soft/Hard/Bypass noise gate → four serial NAM slots → optional mono WAV cabinet IR → master gain/mute → USB output 1/2.
 
-## Real-time constraints
-No allocation, locks, file I/O or logging in render callback. Load models off the audio thread. Validate model sample rates and resample when necessary. Measure actual hardware buffer and round-trip latency.
+- SwiftUI, RemoteIO, CoreMIDI, C++23, pinned NeuralAmpModelerCore with A2 fast path enabled.
+- Independent slot gain and bypass with ramps; reorder/import/remove while stopped.
+- Eight editable scenes per preset; copy a scene to keep the topology identical for live switching.
+- MIDI Program Change (0–7), CC learn, expression and selectable PC channel.
+- Local JSON presets and offline assets. No cloud dependency.
+- Adjustable requested buffer, actual I/O sample rate and callback frames, peak meters, render errors and deadline-miss counters.
 
-## First milestone
-1. Verify upstream NAM Core Full A2 support and licenses; pin a compatible revision.
-2. Build offline ARM64 inference harness and compare against reference output.
-3. Implement USB audio passthrough and measure latency.
-4. Benchmark one through four Full A2 models at 48 kHz and 32/64/128/256-frame buffers; measure sustained performance and thermal behavior.
-5. Implement gate, slots, IR and MIDI.
+## Build and tests
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+
+cmake -S Integration -B build-nam -DCMAKE_BUILD_TYPE=Release
+cmake --build build-nam --parallel 2
+ctest --test-dir build-nam --output-on-failure
+```
+
+Integration requires CMake 3.24+, a C++23 compiler and network access to the pinned NAM Core. GitHub Actions also generates and builds an unsigned iPhoneOS app on macOS, with a downloadable artifact. Signing and installation require an Apple development team.
 
 ## Status
-Specification only. No audio engine or iOS build has been validated yet.
+
+Release candidate preparation, not a released or hardware-qualified product. USB operation, round-trip latency and four simultaneous Full A2 captures must be measured on an actual iPhone/Volt 176. Neural models with a fixed incompatible sample rate are rejected with an actionable error, not silently resampled. IRs are mono; NAM Core handles supported IR rate conversion. See [RC acceptance](Documentation/RC-acceptance.md) and [device test procedure](Documentation/Device-test.md).

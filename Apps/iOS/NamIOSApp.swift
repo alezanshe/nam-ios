@@ -11,6 +11,9 @@ struct NamIOSApp: App {
 struct RigView: View {
     @StateObject private var host = AudioHost()
     @State private var importing = false
+    @AppStorage("audio.inputChannel") private var inputChannel = 0
+    @AppStorage("audio.bufferFrames") private var bufferFrames = 128
+    @AppStorage("midi.pcChannel") private var pcChannel = -1
     @State private var slot: Int?
     @State private var labels = Array(repeating: "Empty", count: 4)
     @State private var irLabel = "Off"
@@ -18,15 +21,15 @@ struct RigView: View {
     @State private var preset = RigPreset(name: "Default Rig")
     @State private var sceneIndex = 0
     @State private var presetStatus = ""
-    @State private var savedIDs: [UUID] = []
+    @State private var savedPresets: [RigPreset] = []
     @State private var midi = MIDIHost()
     @State private var midiStatus = "Disconnected"
     @State private var bindings: [MIDIBinding] = []
     @State private var learning: MIDITarget?
     private func receiveMIDI(_ message: MIDIMessage) {
         switch message {
-        case let .programChange(_, program):
-            if (0..<8).contains(program) { selectScene(program) }
+        case let .programChange(channel, program):
+            if (pcChannel == -1 || pcChannel == channel), (0..<8).contains(program) { selectScene(program) }
         case let .controlChange(channel, controller, value):
             if let target = learning {
                 bindings.removeAll { $0.target == target || ($0.channel == channel && $0.controller == controller) }
@@ -52,26 +55,40 @@ struct RigView: View {
     @State private var gateMode = 2
     @State private var gateThreshold: Float = -55
     private func swapSlots(_ a: Int, _ b: Int) {
-        guard !host.running else { return }
+        guard !host.busy else { return }
         host.swapSlots(a,b)
         labels.swapAt(a,b)
         settings.swapAt(a,b)
-        for i in preset.scenes.indices { preset.scenes[i].slots.swapAt(a,b) }
     }
-    private func selectScene(_ index: Int) {
-        guard preset.scenes.indices.contains(index) else { return }
-        guard index != sceneIndex else { return }
+    private func captureScene() {
         for i in settings.indices { settings[i].asset = host.assetNames[i] }
         preset.scenes[sceneIndex].slots = settings
         preset.scenes[sceneIndex].irAsset = host.irAssetName
         preset.scenes[sceneIndex].gateMode = gateMode
         preset.scenes[sceneIndex].gateThreshold = gateThreshold
+        preset.selectedScene = sceneIndex
+    }
+    private func copyScene(to index: Int) {
+        guard preset.scenes.indices.contains(index), index != sceneIndex else { return }
+        captureScene()
+        let name = preset.scenes[index].name
+        preset.scenes[index] = preset.scenes[sceneIndex]
+        preset.scenes[index].name = name
+        presetStatus = "Copied current rig to " + name
+    }
+    private func refreshPresets() {
+        savedPresets = (try? PresetStore().listPresets()) ?? []
+    }
+    private func selectScene(_ index: Int) {
+        guard preset.scenes.indices.contains(index) else { return }
+        guard index != sceneIndex, !host.starting else { return }
+        captureScene()
         let next = preset.scenes[index]
         if !host.running {
             do {
                 try host.restoreAssets(next.slots.map(\.asset), irName: next.irAsset)
-                labels = host.assetNames.map { $0 ?? "Empty" }
-                irLabel = host.irAssetName ?? "Off"
+                labels = host.assetNames.map { AudioHost.displayName($0) ?? "Empty" }
+                irLabel = AudioHost.displayName(host.irAssetName) ?? "Off"
                 gateMode = next.gateMode; gateThreshold = next.gateThreshold
                 host.configureGate(mode: gateMode, threshold: gateThreshold)
             } catch { presetStatus = error.localizedDescription; return }
@@ -86,15 +103,10 @@ struct RigView: View {
     }
     private func savePreset() {
         do {
-            for i in settings.indices { settings[i].asset = host.assetNames[i] }
-            preset.scenes[sceneIndex].slots = settings
-            preset.scenes[sceneIndex].irAsset = host.irAssetName
-            preset.scenes[sceneIndex].gateMode = gateMode
-            preset.scenes[sceneIndex].gateThreshold = gateThreshold
-            preset.selectedScene = sceneIndex
+            captureScene()
             let store = try PresetStore()
             try store.save(preset)
-            savedIDs = try store.list()
+            refreshPresets()
             presetStatus = "Saved"
         } catch { presetStatus = error.localizedDescription }
     }
@@ -104,8 +116,8 @@ struct RigView: View {
             let scene = next.scenes[next.selectedScene]
             try host.restoreAssets(scene.slots.map(\.asset), irName: scene.irAsset)
             preset = next
-            labels = host.assetNames.map { $0 ?? "Empty" }
-            irLabel = host.irAssetName ?? "Off"
+            labels = host.assetNames.map { AudioHost.displayName($0) ?? "Empty" }
+            irLabel = AudioHost.displayName(host.irAssetName) ?? "Off"
             sceneIndex = preset.selectedScene
             settings = preset.scenes[sceneIndex].slots
             gateMode = scene.gateMode; gateThreshold = scene.gateThreshold
@@ -113,116 +125,216 @@ struct RigView: View {
             presetStatus = "Preset loaded"
         } catch { presetStatus = error.localizedDescription }
     }
+    private func meter(_ name: String, peak: Float) -> some View {
+        let db = 20 * log10(max(peak, 0.00001))
+        return HStack {
+            Text(name).frame(width: 50, alignment: .leading)
+            ProgressView(value: Double(min(1, max(0, (db + 60) / 60))))
+                .tint(db > -1 ? .red : .green)
+            Text("\(max(-60, db), specifier: "%.1f") dB").font(.caption.monospacedDigit())
+        }
+    }
+
+    private var audioSection: some View {
+        Section("Audio") {
+            Button(host.busy ? "Stop audio" : "Start USB audio") {
+                if host.busy { host.stop() }
+                else { Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) } }
+            }
+            Text(host.message).font(.caption)
+            Picker("USB input", selection: $inputChannel) {
+                ForEach(0..<2, id: \.self) { i in Text("Input \(i+1)").tag(i) }
+            }.disabled(host.busy)
+            Picker("Requested buffer", selection: $bufferFrames) {
+                ForEach([32,64,128,256,512], id: \.self) { n in Text("\(n) frames").tag(n) }
+            }.disabled(host.busy)
+            Toggle("Mute output", isOn: Binding(get: { host.muted }, set: { host.setOutput(db: host.outputDb, muted: $0) }))
+            HStack {
+                Text("Master")
+                Slider(value: Binding(get: { host.outputDb }, set: { host.setOutput(db: $0, muted: host.muted) }), in: -60...0, step: 1)
+                Text("\(host.outputDb, specifier: "%.0f") dB").monospacedDigit()
+            }
+            if host.running {
+                Text(host.routeName)
+                Text("\(Int(host.sampleRate)) Hz · \(host.bufferDuration * 1000, specifier: "%.2f") ms I/O buffer")
+                Text("\(host.stats.input_channels) in / \(host.stats.output_channels) out · \(host.stats.frames) callback frames")
+                    .font(.caption)
+                meter("In", peak: host.stats.input_peak)
+                meter("Out", peak: host.stats.output_peak)
+                Text("Callback load: \(host.stats.load_percent, specifier: "%.0f")%")
+                Text("Deadline misses: \(host.stats.deadline_misses) / \(host.stats.callbacks) · Errors: \(host.stats.render_errors)")
+                    .font(.caption)
+                Text("Full-scale samples before master: \(host.stats.clipped_samples)").font(.caption)
+                if host.stats.last_error != 0 { Text("Last OSStatus: \(host.stats.last_error)").foregroundStyle(.red) }
+            }
+        }
+    }
+
+    private var midiSection: some View {
+        Section("MIDI") {
+            Text(midiStatus)
+            Picker("Program change channel", selection: $pcChannel) {
+                Text("Omni").tag(-1)
+                ForEach(0..<16, id: \.self) { n in Text("Channel \(n+1)").tag(n) }
+            }
+            Button("Connect MIDI") {
+                do {
+                    midi.onMessage = { message in receiveMIDI(message) }
+                    try midi.start()
+                    midiStatus = "Listening for MIDI"
+                } catch { midiStatus = error.localizedDescription }
+            }
+            Menu("MIDI Learn") {
+                ForEach(0..<4, id: \.self) { i in
+                    Button("Slot \(i+1) bypass") { learning = .slotBypass(i); midiStatus = "Move MIDI control" }
+                    Button("Slot \(i+1) input gain") { learning = .slotInputGain(i); midiStatus = "Move MIDI control" }
+                    Button("Slot \(i+1) output gain") { learning = .slotOutputGain(i); midiStatus = "Move MIDI control" }
+                }
+                ForEach(0..<8, id: \.self) { i in
+                    Button("Scene \(i+1)") { learning = .scene(i); midiStatus = "Move MIDI control" }
+                }
+            }
+            if learning != nil { Button("Cancel learn") { learning = nil; midiStatus = "Listening for MIDI" } }
+            Button("Clear MIDI mappings", role: .destructive) {
+                bindings = []; learning = nil
+                UserDefaults.standard.removeObject(forKey: "midi.bindings.v1")
+            }
+            Button("Disconnect MIDI") {
+                midi.onMessage = nil
+                midi.stop()
+                learning = nil
+                midiStatus = "Disconnected"
+            }
+        }
+    }
+
+    private var scenesSection: some View {
+        Section("Scenes") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                ForEach(0..<8, id: \.self) { i in
+                    Button(preset.scenes[i].name) { selectScene(i) }
+                        .buttonStyle(.bordered)
+                        .tint(sceneIndex == i ? .accentColor : .secondary)
+                }
+            }
+        }
+    }
+
+    private var sceneEditingSection: some View {
+        Section("Scene editing") {
+            TextField("Scene name", text: $preset.scenes[sceneIndex].name)
+            Menu("Copy current rig to…") {
+                ForEach(0..<8, id: \.self) { i in
+                    if i != sceneIndex { Button(preset.scenes[i].name) { copyScene(to: i) } }
+                }
+            }
+        }
+    }
+
+    private var presetsSection: some View {
+        Section("Control presets") {
+            TextField("Preset name", text: $preset.name)
+            Button("Save controls") { savePreset() }
+            Button("Save as new preset") { preset.id = UUID(); savePreset() }
+            ForEach(savedPresets) { saved in
+                Button(saved.name) { loadPreset(saved.id) }.disabled(host.busy)
+            }
+            Text(presetStatus).font(.caption)
+        }
+    }
+
+    private var gateSection: some View {
+        Section("Noise gate") {
+            Picker("Mode", selection: $gateMode) {
+                Text("Soft").tag(0)
+                Text("Hard").tag(1)
+                Text("Bypass").tag(2)
+            }.pickerStyle(.segmented)
+            Slider(value: $gateThreshold, in: -80 ... -20, step: 1)
+            Text("Threshold: \(gateThreshold, specifier: "%.0f") dB")
+        }.disabled(host.busy)
+    }
+
+    private var chainSection: some View {
+        Section("NAM chain") {
+            ForEach(0..<4, id: \.self) { i in
+                Button {
+                    slot = i; importing = true
+                } label: {
+                    HStack {
+                        Text("NAM \(i+1)")
+                        Spacer()
+                        Text(labels[i]).foregroundStyle(.secondary)
+                    }
+                }.disabled(host.busy)
+                HStack {
+                    Button("Move up") { if i > 0 { swapSlots(i,i-1) } }.disabled(host.busy || i == 0)
+                    Button("Move down") { if i < 3 { swapSlots(i,i+1) } }.disabled(host.busy || i == 3)
+                }.buttonStyle(.borderless)
+                if host.assetNames[i] != nil {
+                    Button("Remove model", role: .destructive) {
+                        host.removeAsset(slot: i)
+                        labels[i] = "Empty"
+                        settings[i] = SlotSettings()
+                    }.disabled(host.busy)
+                }
+                Toggle("Enabled", isOn: $settings[i].enabled)
+                HStack {
+                    Text("Input")
+                    Slider(value: $settings[i].inputDb, in: -24...12, step: 0.5)
+                    Text("\(settings[i].inputDb, specifier: "%.1f") dB").monospacedDigit()
+                }
+                HStack {
+                    Text("Output")
+                    Slider(value: $settings[i].outputDb, in: -24...12, step: 0.5)
+                    Text("\(settings[i].outputDb, specifier: "%.1f") dB").monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private var irSection: some View {
+        Section("Cabinet IR") {
+            Button {
+                slot = nil; importing = true
+            } label: {
+                HStack { Text("Import WAV"); Spacer(); Text(irLabel) }
+            }.disabled(host.busy)
+            if host.irAssetName != nil {
+                Button("Remove IR", role: .destructive) {
+                    host.removeAsset(slot: nil); irLabel = "Off"
+                }.disabled(host.busy)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section("Audio") {
-                    Button(host.running ? "Stop audio" : "Start USB audio") {
-                        if host.running { host.stop() }
-                        else { Task { await host.start() } }
-                    }
-                    Text(host.message).font(.caption)
-                    if host.running {
-                        Text("\(Int(host.sampleRate)) Hz · \(host.bufferDuration * 1000, specifier: "%.2f") ms buffer")
-                    }
-                }
-                Section("MIDI") {
-                    Text(midiStatus)
-                    Button("Connect MIDI") {
-                        do {
-                            midi.onMessage = { message in receiveMIDI(message) }
-                            try midi.start()
-                            midiStatus = "Listening for MIDI"
-                        } catch { midiStatus = error.localizedDescription }
-                    }
-                    Menu("MIDI Learn") {
-                        ForEach(0..<4, id: \.self) { i in
-                            Button("Slot \(i+1) bypass") { learning = .slotBypass(i); midiStatus = "Move MIDI control" }
-                            Button("Slot \(i+1) input gain") { learning = .slotInputGain(i); midiStatus = "Move MIDI control" }
-                            Button("Slot \(i+1) output gain") { learning = .slotOutputGain(i); midiStatus = "Move MIDI control" }
-                        }
-                        ForEach(0..<8, id: \.self) { i in
-                            Button("Scene \(i+1)") { learning = .scene(i); midiStatus = "Move MIDI control" }
-                        }
-                    }
-                    Button("Disconnect MIDI") {
-                        midi.onMessage = nil
-                        midi.stop()
-                        learning = nil
-                        midiStatus = "Disconnected"
-                    }
-                }
-                Section("Scenes") {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
-                        ForEach(0..<8, id: \.self) { i in
-                            Button(preset.scenes[i].name) { selectScene(i) }
-                                .buttonStyle(.bordered)
-                                .tint(sceneIndex == i ? .accentColor : .secondary)
-                        }
-                    }
-                }
-                Section("Control presets") {
-                    TextField("Preset name", text: $preset.name)
-                    Button("Save controls") { savePreset() }
-                    ForEach(savedIDs, id: \.self) { id in
-                        Button("Load " + id.uuidString.prefix(8)) { loadPreset(id) }.disabled(host.running)
-                    }
-                    Text(presetStatus).font(.caption)
-                }
-                Section("Noise gate") {
-                    Picker("Mode", selection: $gateMode) {
-                        Text("Soft").tag(0)
-                        Text("Hard").tag(1)
-                        Text("Bypass").tag(2)
-                    }.pickerStyle(.segmented)
-                    Slider(value: $gateThreshold, in: -80 ... -20, step: 1)
-                    Text("Threshold: \(gateThreshold, specifier: "%.0f") dB")
-                }.disabled(host.running)
-                Section("NAM chain") {
-                    ForEach(0..<4, id: \.self) { i in
-                        Button {
-                            slot = i; importing = true
-                        } label: {
-                            HStack {
-                                Text("NAM \(i+1)")
-                                Spacer()
-                                Text(labels[i]).foregroundStyle(.secondary)
-                            }
-                        }.disabled(host.running)
-                        HStack {
-                            Button("Move up") { if i > 0 { swapSlots(i,i-1) } }.disabled(host.running || i == 0)
-                            Button("Move down") { if i < 3 { swapSlots(i,i+1) } }.disabled(host.running || i == 3)
-                        }.buttonStyle(.borderless)
-                        Toggle("Enabled", isOn: $settings[i].enabled)
-                        HStack {
-                            Text("Input")
-                            Slider(value: $settings[i].inputDb, in: -24...12, step: 0.5)
-                            Text("\(settings[i].inputDb, specifier: "%.1f") dB").monospacedDigit()
-                        }
-                        HStack {
-                            Text("Output")
-                            Slider(value: $settings[i].outputDb, in: -24...12, step: 0.5)
-                            Text("\(settings[i].outputDb, specifier: "%.1f") dB").monospacedDigit()
-                        }
-                    }
-                }
-                Section("Cabinet IR") {
-                    Button {
-                        slot = nil; importing = true
-                    } label: {
-                        HStack { Text("Import WAV"); Spacer(); Text(irLabel) }
-                    }.disabled(host.running)
-                }
+                audioSection
+                midiSection
+                scenesSection
+                sceneEditingSection
+                presetsSection
+                gateSection
+                chainSection
+                irSection
             }
             .navigationTitle("NAM iOS")
             .onAppear {
-                savedIDs = (try? PresetStore().list()) ?? []
+                refreshPresets()
                 if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"), let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
+            }
+            .task(id: host.running) {
+                while host.running && !Task.isCancelled {
+                    host.pollStats()
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
             }
             .onDisappear { midi.onMessage = nil; midi.stop(); host.stop() }
             .onChange(of: gateMode) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
             .onChange(of: gateThreshold) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
-            .onChange(of: settings) { old, new in
+            .onChange(of: settings) { _, new in
                 host.configureScene(new)
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in

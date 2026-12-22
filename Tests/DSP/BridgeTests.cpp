@@ -17,6 +17,8 @@ int main() {
     std::array<float,129> audio; audio.fill(.125f);
     nam_engine_process(e,audio.data(),audio.size());
     for(float x:audio)if(x!=.125f)return 8;
+    if(nam_engine_load(e,0,"missing-model.nam")==0)return 9;
+    if(!nam_engine_last_error(e)||!nam_engine_last_error(e)[0])return 10;
     nam_engine_destroy(e);
     return 0;
 }

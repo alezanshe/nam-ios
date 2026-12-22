@@ -2,10 +2,8 @@ name: iOS Build
 on:
   workflow_dispatch:
   push:
-    branches: ['master', 'feature/ios-host', 'feature/rc-validation']
-    paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']
+    branches: [master]
   pull_request:
-    paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']
 permissions:
   contents: read
 concurrency:
@@ -14,8 +12,13 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Test Swift MIDI and preset state
+        run: |
+          swiftc Apps/iOS/MIDIMessage.swift Apps/iOS/RigPreset.swift Tests/Swift/StateTests.swift -o /tmp/nam-state-tests
+          /tmp/nam-state-tests
       - run: brew install xcodegen
       - run: cmake -S Integration -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -G Xcode
       - run: cmake --build build-ios --config Release --target namcore --parallel 2

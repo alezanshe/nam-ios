@@ -4,11 +4,19 @@
 extern "C" {
 #endif
 typedef struct RemoteAudio RemoteAudio;
-// AVAudioSession must be active and configured before creation.
-RemoteAudio* remote_audio_create(double rate);
+typedef struct RemoteAudioStats {
+    uint64_t callbacks, deadline_misses, render_errors, clipped_samples;
+    uint32_t frames, input_channels, output_channels;
+    int32_t last_error;
+    float input_peak, output_peak, load_percent;
+} RemoteAudioStats;
+// Active AVAudioSession required. Channel index is zero-based.
+RemoteAudio* remote_audio_create(double rate, uint32_t input_channel, int32_t* error);
 NamEngine* remote_audio_engine(RemoteAudio*);
 int remote_audio_start(RemoteAudio*);
 int remote_audio_stop(RemoteAudio*);
+void remote_audio_set_output(RemoteAudio*, float gain_db, int muted);
+void remote_audio_stats(RemoteAudio*, RemoteAudioStats*);
 void remote_audio_destroy(RemoteAudio*);
 #ifdef __cplusplus
 }
