@@ -35,6 +35,15 @@ public:
                          std::pow(10.f,std::clamp(outDb,-60.f,24.f)/20.f),enabled};
         controls_.publish(desired_);
     }
+    void configureScene(const std::array<bool,4>& enabled,const std::array<float,4>& inDb,const std::array<float,4>& outDb) {
+        RealtimeControls::Snapshot next;
+        for(unsigned i=0;i<4;++i) {
+            if(!std::isfinite(inDb[i]) || !std::isfinite(outDb[i])) throw std::invalid_argument("Scene parameters");
+            next[i]={std::pow(10.f,std::clamp(inDb[i],-60.f,24.f)/20.f),
+                     std::pow(10.f,std::clamp(outDb[i],-60.f,24.f)/20.f),enabled[i]};
+        }
+        desired_=next; controls_.publish(desired_);
+    }
     void swapSlots(unsigned a,unsigned b) {
         if(a>=4 || b>=4) throw std::out_of_range("Slot");
         std::swap(models_[a],models_[b]); std::swap(desired_[a],desired_[b]);
