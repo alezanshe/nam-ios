@@ -15,6 +15,7 @@ public:
     NAMProcessor(const std::filesystem::path& path, double rate, int maxFrames)
         : model_(nam::get_dsp(path)), input_(checkedSize(maxFrames)), output_(input_.size()) {
         if (!std::isfinite(rate) || rate <= 0) throw std::invalid_argument("Invalid sample rate");
+        if (!model_) throw std::runtime_error("Model loader returned null");
         if (model_->NumInputChannels()!=1 || model_->NumOutputChannels()!=1)
             throw std::runtime_error("Only mono models are supported");
         const auto expected=model_->GetExpectedSampleRate();
