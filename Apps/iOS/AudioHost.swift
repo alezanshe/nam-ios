@@ -80,6 +80,7 @@ final class AudioHost: ObservableObject {
             for (slot, value) in settings.enumerated() {
                 guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { throw HostError.failure("Slot configuration failed") }
             }
+            guard nam_engine_gate(engine, Int32(gateMode), gateThreshold) == 0 else { throw HostError.failure("Gate configuration failed") }
             observeSession()
             guard remote_audio_start(next) == 0 else { throw HostError.failure("Audio start failed") }
             running = true
@@ -103,6 +104,18 @@ final class AudioHost: ObservableObject {
     @Published private(set) var assetNames = Array<String?>(repeating: nil, count: 4)
     @Published private(set) var irAssetName: String?
 
+    private var gateMode = 2
+    private var gateThreshold: Float = -55
+    func configureGate(mode: Int, threshold: Float) {
+        guard !running, (0...2).contains(mode), threshold.isFinite else { return }
+        gateMode = mode; gateThreshold = threshold
+    }
+    func swapSlots(_ a: Int, _ b: Int) {
+        guard !running, settings.indices.contains(a), settings.indices.contains(b) else { return }
+        let first = models[a], second = models[b]
+        models[a] = second; models[b] = first
+        assetNames.swapAt(a,b); settings.swapAt(a,b)
+    }
     func restoreAssets(_ names: [String?], irName: String?) throws {
         guard !running, names.count == 4 else { throw HostError.failure("Stop audio before restoring assets") }
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
