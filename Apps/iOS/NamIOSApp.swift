@@ -14,6 +14,7 @@ struct RigView: View {
     @State private var slot: Int?
     @State private var labels = Array(repeating: "Empty", count: 4)
     @State private var irLabel = "Off"
+    @State private var settings = Array(repeating: SlotSettings(), count: 4)
     var body: some View {
         NavigationStack {
             List {
@@ -38,6 +39,17 @@ struct RigView: View {
                                 Text(labels[i]).foregroundStyle(.secondary)
                             }
                         }.disabled(host.running)
+                        Toggle("Enabled", isOn: $settings[i].enabled)
+                        HStack {
+                            Text("Input")
+                            Slider(value: $settings[i].inputDb, in: -24...12, step: 0.5)
+                            Text("\\(settings[i].inputDb, specifier: \"%.1f\") dB").monospacedDigit()
+                        }
+                        HStack {
+                            Text("Output")
+                            Slider(value: $settings[i].outputDb, in: -24...12, step: 0.5)
+                            Text("\\(settings[i].outputDb, specifier: \"%.1f\") dB").monospacedDigit()
+                        }
                     }
                 }
                 Section("Cabinet IR") {
@@ -49,6 +61,9 @@ struct RigView: View {
                 }
             }
             .navigationTitle("NAM iOS")
+            .onChange(of: settings) { old, new in
+                for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 if case let .success(urls) = result, let url = urls.first {
                     host.importFile(url, slot: slot)
