@@ -19,6 +19,35 @@ struct RigView: View {
     @State private var sceneIndex = 0
     @State private var presetStatus = ""
     @State private var savedIDs: [UUID] = []
+    @State private var midi = MIDIHost()
+    @State private var midiStatus = "Disconnected"
+    @State private var bindings: [MIDIBinding] = []
+    @State private var learning: MIDITarget?
+    private func receiveMIDI(_ message: MIDIMessage) {
+        switch message {
+        case let .programChange(_, program):
+            if (0..<8).contains(program) { selectScene(program) }
+        case let .controlChange(channel, controller, value):
+            if let target = learning {
+                bindings.removeAll { $0.target == target || ($0.channel == channel && $0.controller == controller) }
+                bindings.append(MIDIBinding(channel: channel, controller: controller, target: target))
+                learning = nil
+                midiStatus = "Learned CC \(controller), channel \(channel + 1)"
+                return
+            }
+            for binding in bindings where binding.matches(message) {
+                switch binding.target {
+                case let .scene(i): if value >= 64 { selectScene(i) }
+                case let .slotBypass(i):
+                    if settings.indices.contains(i) { settings[i].enabled = value >= 64 }
+                case let .slotInputGain(i):
+                    if settings.indices.contains(i) { settings[i].inputDb = -24 + 36 * Float(value) / 127 }
+                case let .slotOutputGain(i):
+                    if settings.indices.contains(i) { settings[i].outputDb = -24 + 36 * Float(value) / 127 }
+                }
+            }
+        }
+    }
     private func selectScene(_ index: Int) {
         guard preset.scenes.indices.contains(index) else { return }
         preset.scenes[sceneIndex].slots = settings
@@ -55,6 +84,32 @@ struct RigView: View {
                     Text(host.message).font(.caption)
                     if host.running {
                         Text("\(Int(host.sampleRate)) Hz · \(host.bufferDuration * 1000, specifier: "%.2f") ms buffer")
+                    }
+                }
+                Section("MIDI") {
+                    Text(midiStatus)
+                    Button("Connect MIDI") {
+                        do {
+                            midi.onMessage = { message in receiveMIDI(message) }
+                            try midi.start()
+                            midiStatus = "Listening for MIDI"
+                        } catch { midiStatus = error.localizedDescription }
+                    }
+                    Menu("MIDI Learn") {
+                        ForEach(0..<4, id: \.self) { i in
+                            Button("Slot \(i+1) bypass") { learning = .slotBypass(i); midiStatus = "Move MIDI control" }
+                            Button("Slot \(i+1) input gain") { learning = .slotInputGain(i); midiStatus = "Move MIDI control" }
+                            Button("Slot \(i+1) output gain") { learning = .slotOutputGain(i); midiStatus = "Move MIDI control" }
+                        }
+                        ForEach(0..<8, id: \.self) { i in
+                            Button("Scene \(i+1)") { learning = .scene(i); midiStatus = "Move MIDI control" }
+                        }
+                    }
+                    Button("Disconnect MIDI") {
+                        midi.onMessage = nil
+                        midi.stop()
+                        learning = nil
+                        midiStatus = "Disconnected"
                     }
                 }
                 Section("Scenes") {
@@ -108,6 +163,7 @@ struct RigView: View {
             }
             .navigationTitle("NAM iOS")
             .onAppear { savedIDs = (try? PresetStore().list()) ?? [] }
+            .onDisappear { midi.onMessage = nil; midi.stop(); host.stop() }
             .onChange(of: settings) { old, new in
                 for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
             }
