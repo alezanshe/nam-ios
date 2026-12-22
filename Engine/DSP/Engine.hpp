@@ -17,6 +17,7 @@ public:
         if(index>=4) throw std::out_of_range("Slot");
         auto next=std::make_unique<NAMProcessor>(path,rate_,frames_);
         models_[index]=std::move(next);
+        ramps_[index]=Ramps{};
         desired_[index].enabled=true;
         controls_.publish(desired_);
     }
@@ -53,12 +54,18 @@ public:
                 r.in.target(c.input,rampSamples_);
                 r.out.target(c.output,rampSamples_);
                 r.mix.target(c.enabled?1.f:0.f,rampSamples_);
+                if (!c.enabled && r.bypassed) {
+                    r.in.reset(c.input); r.out.reset(c.output);
+                    continue;
+                }
+                r.bypassed = false;
                 std::copy_n(data,count,dry_.data());
                 for(std::size_t i=0;i<count;++i)data[i]*=r.in.next();
                 models_[s]->process(data,count);
                 for(std::size_t i=0;i<count;++i){
                     float wet=data[i]*r.out.next(), mix=r.mix.next();
                     data[i]=std::isfinite(wet)?dry_[i]+mix*(wet-dry_[i]):dry_[i];
+                    if (!c.enabled && mix == 0.f) r.bypassed = true;
                 }
             }
             if(ir_)ir_->process(data,count);
@@ -67,7 +74,7 @@ public:
         }
     }
 private:
-    struct Ramps { GainRamp in,out,mix; };
+    struct Ramps { GainRamp in,out,mix; bool bypassed=false; };
     double rate_=48000;
     int frames_=4096;
     unsigned rampSamples_=240;
