@@ -1,23 +1,24 @@
 #pragma once
 #include "NAMProcessor.hpp"
-#include <array>
-#include <memory>
-#include <algorithm>
-#include <cmath>
+#include "RealtimeControls.hpp"
+#include <vector>
 namespace namios {
-// All configuration calls require a stopped audio unit.
+// Topology and gate changes require stopped audio. configure() has one control writer.
 class Engine {
 public:
     void prepare(double rate,int frames) {
         rate_=rate; frames_=frames;
-        chain_.gate.prepare(static_cast<float>(rate),NoiseGate::Mode::Bypass);
+        dry_.resize(frames);
+        rampSamples_=std::max(1u,static_cast<unsigned>(rate*.005));
+        gate_.prepare(static_cast<float>(rate),NoiseGate::Mode::Bypass);
+        controls_.publish(desired_);
     }
     void load(unsigned index,const std::filesystem::path& path) {
         if(index>=4) throw std::out_of_range("Slot");
         auto next=std::make_unique<NAMProcessor>(path,rate_,frames_);
         models_[index]=std::move(next);
-        chain_.slots[index].processor=models_[index].get();
-        chain_.slots[index].enabled=true;
+        desired_[index].enabled=true;
+        controls_.publish(desired_);
     }
     void loadIR(const std::filesystem::path& path) {
         ir_=std::make_unique<NAMProcessor>(path,rate_,frames_);
@@ -25,31 +26,56 @@ public:
     void clearIR() noexcept { ir_.reset(); }
     void clear(unsigned index) {
         if(index>=4) throw std::out_of_range("Slot");
-        chain_.slots[index]={}; models_[index].reset();
+        models_[index].reset(); desired_[index]={}; controls_.publish(desired_);
     }
     void configure(unsigned index,bool enabled,float inDb,float outDb) {
         if(index>=4 || !std::isfinite(inDb) || !std::isfinite(outDb)) throw std::invalid_argument("Slot parameters");
-        auto& s=chain_.slots[index];
-        s.enabled=enabled;
-        s.inputGain=std::pow(10.f,std::clamp(inDb,-60.f,24.f)/20.f);
-        s.outputGain=std::pow(10.f,std::clamp(outDb,-60.f,24.f)/20.f);
+        desired_[index]={std::pow(10.f,std::clamp(inDb,-60.f,24.f)/20.f),
+                         std::pow(10.f,std::clamp(outDb,-60.f,24.f)/20.f),enabled};
+        controls_.publish(desired_);
     }
     void swapSlots(unsigned a,unsigned b) {
         if(a>=4 || b>=4) throw std::out_of_range("Slot");
-        std::swap(models_[a],models_[b]); std::swap(chain_.slots[a],chain_.slots[b]);
+        std::swap(models_[a],models_[b]); std::swap(desired_[a],desired_[b]);
+        std::swap(ramps_[a],ramps_[b]); controls_.publish(desired_);
     }
     void gate(NoiseGate::Mode mode,float threshold) {
-        chain_.gate.prepare(static_cast<float>(rate_),mode,threshold);
+        gate_.prepare(static_cast<float>(rate_),mode,threshold);
     }
     void process(float* data,std::size_t n) noexcept {
-        chain_.process(data,n);
-        if(ir_) ir_->process(data,n);
-        for(std::size_t i=0;i<n;++i) data[i]=std::isfinite(data[i])?std::clamp(data[i],-1.f,1.f):0.f;
+        controls_.read(active_);
+        while(n && !dry_.empty()) {
+            auto count=std::min(n,dry_.size());
+            for(std::size_t i=0;i<count;++i)data[i]=gate_.process(data[i]);
+            for(unsigned s=0;s<4;++s) {
+                if(!models_[s])continue;
+                auto& r=ramps_[s]; auto& c=active_[s];
+                r.in.target(c.input,rampSamples_);
+                r.out.target(c.output,rampSamples_);
+                r.mix.target(c.enabled?1.f:0.f,rampSamples_);
+                std::copy_n(data,count,dry_.data());
+                for(std::size_t i=0;i<count;++i)data[i]*=r.in.next();
+                models_[s]->process(data,count);
+                for(std::size_t i=0;i<count;++i){
+                    float wet=data[i]*r.out.next(), mix=r.mix.next();
+                    data[i]=std::isfinite(wet)?dry_[i]+mix*(wet-dry_[i]):dry_[i];
+                }
+            }
+            if(ir_)ir_->process(data,count);
+            for(std::size_t i=0;i<count;++i)data[i]=std::isfinite(data[i])?std::clamp(data[i],-1.f,1.f):0.f;
+            data+=count;n-=count;
+        }
     }
 private:
+    struct Ramps { GainRamp in,out,mix; };
     double rate_=48000;
     int frames_=4096;
-    SignalChain chain_;
+    unsigned rampSamples_=240;
+    NoiseGate gate_;
+    RealtimeControls controls_;
+    RealtimeControls::Snapshot desired_{},active_{};
+    std::array<Ramps,4> ramps_{};
+    std::vector<float> dry_;
     std::array<std::unique_ptr<NAMProcessor>,4> models_;
     std::unique_ptr<NAMProcessor> ir_;
 };
