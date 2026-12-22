@@ -15,6 +15,35 @@ struct RigView: View {
     @State private var labels = Array(repeating: "Empty", count: 4)
     @State private var irLabel = "Off"
     @State private var settings = Array(repeating: SlotSettings(), count: 4)
+    @State private var preset = RigPreset(name: "Default Rig")
+    @State private var sceneIndex = 0
+    @State private var presetStatus = ""
+    @State private var savedIDs: [UUID] = []
+    private func selectScene(_ index: Int) {
+        guard preset.scenes.indices.contains(index) else { return }
+        preset.scenes[sceneIndex].slots = settings
+        sceneIndex = index
+        preset.selectedScene = index
+        settings = preset.scenes[index].slots
+    }
+    private func savePreset() {
+        do {
+            preset.scenes[sceneIndex].slots = settings
+            preset.selectedScene = sceneIndex
+            let store = try PresetStore()
+            try store.save(preset)
+            savedIDs = try store.list()
+            presetStatus = "Saved"
+        } catch { presetStatus = error.localizedDescription }
+    }
+    private func loadPreset(_ id: UUID) {
+        do {
+            preset = try PresetStore().load(id)
+            sceneIndex = preset.selectedScene
+            settings = preset.scenes[sceneIndex].slots
+            presetStatus = "Control preset loaded"
+        } catch { presetStatus = error.localizedDescription }
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -27,6 +56,23 @@ struct RigView: View {
                     if host.running {
                         Text("\(Int(host.sampleRate)) Hz · \(host.bufferDuration * 1000, specifier: "%.2f") ms buffer")
                     }
+                }
+                Section("Scenes") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                        ForEach(0..<8, id: \.self) { i in
+                            Button(preset.scenes[i].name) { selectScene(i) }
+                                .buttonStyle(.bordered)
+                                .tint(sceneIndex == i ? .accentColor : .secondary)
+                        }
+                    }
+                }
+                Section("Control presets") {
+                    TextField("Preset name", text: $preset.name)
+                    Button("Save controls") { savePreset() }
+                    ForEach(savedIDs, id: \.self) { id in
+                        Button("Load " + id.uuidString.prefix(8)) { loadPreset(id) }
+                    }
+                    Text(presetStatus).font(.caption)
                 }
                 Section("NAM chain") {
                     ForEach(0..<4, id: \.self) { i in
@@ -61,6 +107,7 @@ struct RigView: View {
                 }
             }
             .navigationTitle("NAM iOS")
+            .onAppear { savedIDs = (try? PresetStore().list()) ?? [] }
             .onChange(of: settings) { old, new in
                 for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
             }
