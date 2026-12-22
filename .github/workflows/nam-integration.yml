@@ -5,8 +5,11 @@ on:
       - 'cmake/**'
       - 'Integration/**'
       - 'Engine/DSP/**'
-      - 'Tests/DSP/NAMSmoke.cpp'
+      - 'Tests/**'
+      - 'Engine/Bridge/**'
       - '.github/workflows/nam-integration.yml'
+  pull_request:
+    paths: ['Engine/**', 'Integration/**', 'cmake/**', 'Tests/**', '.github/workflows/nam-integration.yml']
   workflow_dispatch:
 permissions:
   contents: read
