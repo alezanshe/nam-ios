@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -S Integration -B build-nam -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-nam --parallel 2
+      - run: ctest --test-dir build-nam --output-on-failure
   ios:
     runs-on: macos-15
     steps:
