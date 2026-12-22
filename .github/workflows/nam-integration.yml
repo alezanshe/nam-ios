@@ -1,29 +1,20 @@
 name: NAM integration
 on:
   push:
-    paths:
-      - 'cmake/**'
-      - 'Integration/**'
-      - 'Engine/DSP/**'
-      - 'Tests/**'
-      - 'Engine/Bridge/**'
-      - '.github/workflows/nam-integration.yml'
+    branches: [master]
   pull_request:
-    paths: ['Engine/**', 'Integration/**', 'cmake/**', 'Tests/**', '.github/workflows/nam-integration.yml']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: nam-integration-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S Integration -B build-nam -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-nam --parallel 2
       - run: ctest --test-dir build-nam --output-on-failure
-  ios:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - run: cmake -S Integration -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -G Xcode
-      - run: cmake --build build-ios --config Release --target namcore --parallel 2

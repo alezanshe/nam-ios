@@ -12,6 +12,8 @@ targets:
       - Engine/Audio
     settings:
       base:
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
         PRODUCT_BUNDLE_IDENTIFIER: com.alezanshe.namios
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Guitar audio input
@@ -21,7 +23,7 @@ targets:
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST"
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Engine/DSP $(SRCROOT)/Engine/Bridge $(SRCROOT)/Engine/Audio $(SRCROOT)/build-ios/_deps/namcore-src/NAM $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/eigen $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/nlohmann $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/AudioDSPTools/dsp"
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/build-ios/Release-iphoneos"
-        OTHER_LDFLAGS: "$(inherited) -lnamcore"
+        OTHER_LDFLAGS: "$(inherited) -force_load $(SRCROOT)/build-ios/Release-iphoneos/libnamcore.a"
     dependencies:
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework

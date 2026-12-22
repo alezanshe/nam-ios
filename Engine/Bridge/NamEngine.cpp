@@ -1,20 +1,31 @@
 #include "NamEngine.h"
 #include "Engine.hpp"
 #include <cmath>
-struct NamEngine { namios::Engine engine; };
+#include <array>
+#include <cstdio>
+struct NamEngine { namios::Engine engine; std::array<char,512> error{}; };
+static int loadError(NamEngine* e,const char* msg) noexcept {
+    std::snprintf(e->error.data(),e->error.size(),"%s",msg);
+    return -1;
+}
 extern "C" {
 NamEngine* nam_engine_create(double rate,int maxFrames) {
     if(!std::isfinite(rate)||rate<=0||maxFrames<=0||maxFrames>65536) return nullptr;
     try { auto p=std::make_unique<NamEngine>(); p->engine.prepare(rate,maxFrames); return p.release(); } catch(...) {return nullptr;}
 }
+const char* nam_engine_last_error(NamEngine* e) {return e?e->error.data():"Engine unavailable";}
 void nam_engine_destroy(NamEngine* e) {delete e;}
 int nam_engine_load(NamEngine* e,unsigned slot,const char* path) {
     if(!e||!path) return -1;
-    try {e->engine.load(slot,path);return 0;} catch(...) {return -1;}
+    try {e->engine.load(slot,path);e->error[0]=0;return 0;}
+    catch(const std::exception& ex){return loadError(e,ex.what());}
+    catch(...){return loadError(e,"Unknown model load error");}
 }
 int nam_engine_load_ir(NamEngine* e,const char* path) {
     if(!e) return -1;
-    try {if(path)e->engine.loadIR(path);else e->engine.clearIR();return 0;} catch(...) {return -1;}
+    try {if(path)e->engine.loadIR(path);else e->engine.clearIR();e->error[0]=0;return 0;}
+    catch(const std::exception& ex){return loadError(e,ex.what());}
+    catch(...){return loadError(e,"Unknown IR load error");}
 }
 int nam_engine_configure(NamEngine* e,unsigned slot,int enabled,float inDb,float outDb) {
     if(!e)return -1;
