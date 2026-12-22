@@ -89,6 +89,24 @@ final class AudioHost: ObservableObject {
         message = "Stopped"
     }
 
+    @Published private(set) var assetNames = Array<String?>(repeating: nil, count: 4)
+    @Published private(set) var irAssetName: String?
+
+    func restoreAssets(_ names: [String?], irName: String?) throws {
+        guard !running, names.count == 4 else { throw HostError.failure("Stop audio before restoring assets") }
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        func resolve(_ name: String, ext: String) throws -> URL {
+            guard name == (name as NSString).lastPathComponent, URL(fileURLWithPath: name).pathExtension.lowercased() == ext else { throw HostError.failure("Invalid asset name") }
+            let url = dir.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { throw HostError.failure("Missing asset: " + name) }
+            return url
+        }
+        var next: [Int: URL] = [:]
+        for (i, name) in names.enumerated() { if let name { next[i] = try resolve(name, ext: "nam") } }
+        let nextIR = try irName.map { try resolve($0, ext: "wav") }
+        models = next; ir = nextIR; assetNames = names; irAssetName = irName
+    }
+
     func importFile(_ url: URL, slot: Int?) {
         guard !running else { message = "Stop audio before importing"; return }
         let ext = url.pathExtension.lowercased()
@@ -102,7 +120,7 @@ final class AudioHost: ObservableObject {
             let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let dest = dir.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
             try FileManager.default.copyItem(at: url, to: dest)
-            if let slot { models[slot] = dest } else { ir = dest }
+            if let slot { models[slot] = dest; assetNames[slot] = dest.lastPathComponent } else { ir = dest; irAssetName = dest.lastPathComponent }
             message = "Imported " + url.lastPathComponent
         } catch { message = error.localizedDescription }
     }
