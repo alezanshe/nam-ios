@@ -9,6 +9,7 @@ void nam_engine_destroy(NamEngine* engine);
 int nam_engine_load(NamEngine* engine,unsigned slot,const char* path);
 int nam_engine_load_ir(NamEngine* engine,const char* path);
 int nam_engine_configure(NamEngine* engine,unsigned slot,int enabled,float inputDb,float outputDb);
+int nam_engine_configure_scene(NamEngine* engine,const int* enabled,const float* inputDb,const float* outputDb);
 int nam_engine_swap(NamEngine* engine,unsigned a,unsigned b);
 int nam_engine_gate(NamEngine* engine,int mode,float threshold);
 void nam_engine_process(NamEngine* engine,float* data,uint32_t frames);
