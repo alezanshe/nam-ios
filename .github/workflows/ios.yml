@@ -2,7 +2,7 @@ name: iOS Build
 on:
   workflow_dispatch:
   push:
-    branches: ['feature/ios-host']
+    branches: ['master', 'feature/ios-host', 'feature/rc-validation']
     paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']
   pull_request:
     paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']

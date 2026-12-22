@@ -49,18 +49,48 @@ struct RigView: View {
             }
         }
     }
+    @State private var gateMode = 2
+    @State private var gateThreshold: Float = -55
+    private func swapSlots(_ a: Int, _ b: Int) {
+        guard !host.running else { return }
+        host.swapSlots(a,b)
+        labels.swapAt(a,b)
+        settings.swapAt(a,b)
+        for i in preset.scenes.indices { preset.scenes[i].slots.swapAt(a,b) }
+    }
     private func selectScene(_ index: Int) {
         guard preset.scenes.indices.contains(index) else { return }
+        guard index != sceneIndex else { return }
+        for i in settings.indices { settings[i].asset = host.assetNames[i] }
         preset.scenes[sceneIndex].slots = settings
+        preset.scenes[sceneIndex].irAsset = host.irAssetName
+        preset.scenes[sceneIndex].gateMode = gateMode
+        preset.scenes[sceneIndex].gateThreshold = gateThreshold
+        let next = preset.scenes[index]
+        if !host.running {
+            do {
+                try host.restoreAssets(next.slots.map(\.asset), irName: next.irAsset)
+                labels = host.assetNames.map { $0 ?? "Empty" }
+                irLabel = host.irAssetName ?? "Off"
+                gateMode = next.gateMode; gateThreshold = next.gateThreshold
+                host.configureGate(mode: gateMode, threshold: gateThreshold)
+            } catch { presetStatus = error.localizedDescription; return }
+        } else if next.slots.map(\.asset) != host.assetNames || next.irAsset != host.irAssetName || next.gateMode != gateMode || next.gateThreshold != gateThreshold {
+            presetStatus = "Stop audio to change scene topology or gate"
+            return
+        }
         sceneIndex = index
         preset.selectedScene = index
-        settings = preset.scenes[index].slots
+        settings = next.slots
+        presetStatus = ""
     }
     private func savePreset() {
         do {
             for i in settings.indices { settings[i].asset = host.assetNames[i] }
             preset.scenes[sceneIndex].slots = settings
             preset.scenes[sceneIndex].irAsset = host.irAssetName
+            preset.scenes[sceneIndex].gateMode = gateMode
+            preset.scenes[sceneIndex].gateThreshold = gateThreshold
             preset.selectedScene = sceneIndex
             let store = try PresetStore()
             try store.save(preset)
@@ -78,7 +108,9 @@ struct RigView: View {
             irLabel = host.irAssetName ?? "Off"
             sceneIndex = preset.selectedScene
             settings = preset.scenes[sceneIndex].slots
-            presetStatus = "Control preset loaded"
+            gateMode = scene.gateMode; gateThreshold = scene.gateThreshold
+            host.configureGate(mode: gateMode, threshold: gateThreshold)
+            presetStatus = "Preset loaded"
         } catch { presetStatus = error.localizedDescription }
     }
     var body: some View {
@@ -137,6 +169,15 @@ struct RigView: View {
                     }
                     Text(presetStatus).font(.caption)
                 }
+                Section("Noise gate") {
+                    Picker("Mode", selection: $gateMode) {
+                        Text("Soft").tag(0)
+                        Text("Hard").tag(1)
+                        Text("Bypass").tag(2)
+                    }.pickerStyle(.segmented)
+                    Slider(value: $gateThreshold, in: -80 ... -20, step: 1)
+                    Text("Threshold: \(gateThreshold, specifier: "%.0f") dB")
+                }.disabled(host.running)
                 Section("NAM chain") {
                     ForEach(0..<4, id: \.self) { i in
                         Button {
@@ -148,6 +189,10 @@ struct RigView: View {
                                 Text(labels[i]).foregroundStyle(.secondary)
                             }
                         }.disabled(host.running)
+                        HStack {
+                            Button("Move up") { if i > 0 { swapSlots(i,i-1) } }.disabled(host.running || i == 0)
+                            Button("Move down") { if i < 3 { swapSlots(i,i+1) } }.disabled(host.running || i == 3)
+                        }.buttonStyle(.borderless)
                         Toggle("Enabled", isOn: $settings[i].enabled)
                         HStack {
                             Text("Input")
@@ -175,15 +220,19 @@ struct RigView: View {
                 if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"), let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
             }
             .onDisappear { midi.onMessage = nil; midi.stop(); host.stop() }
+            .onChange(of: gateMode) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
+            .onChange(of: gateThreshold) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
             .onChange(of: settings) { old, new in
-                for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
+                host.configureScene(new)
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 if case let .success(urls) = result, let url = urls.first {
                     host.importFile(url, slot: slot)
                     if host.message.hasPrefix("Imported ") {
-                        if let slot { labels[slot] = url.lastPathComponent }
-                        else { irLabel = url.lastPathComponent }
+                        if let slot {
+                            labels[slot] = url.lastPathComponent
+                            settings[slot].asset = host.assetNames[slot]
+                        } else { irLabel = url.lastPathComponent }
                     }
                 }
             }

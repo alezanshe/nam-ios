@@ -20,6 +20,14 @@ int nam_engine_configure(NamEngine* e,unsigned slot,int enabled,float inDb,float
     if(!e)return -1;
     try {e->engine.configure(slot,enabled!=0,inDb,outDb);return 0;}catch(...){return -1;}
 }
+int nam_engine_configure_scene(NamEngine* e,const int* enabled,const float* inDb,const float* outDb) {
+    if(!e||!enabled||!inDb||!outDb)return -1;
+    try {
+        std::array<bool,4> flags; std::array<float,4> in,out;
+        for(unsigned i=0;i<4;++i){flags[i]=enabled[i]!=0;in[i]=inDb[i];out[i]=outDb[i];}
+        e->engine.configureScene(flags,in,out);return 0;
+    } catch(...) {return -1;}
+}
 int nam_engine_swap(NamEngine* e,unsigned a,unsigned b) {
     if(!e)return -1;
     try {e->engine.swapSlots(a,b);return 0;}catch(...){return -1;}
