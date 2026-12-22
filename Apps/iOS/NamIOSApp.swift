@@ -60,11 +60,29 @@ struct RigView: View {
     }
     private func selectScene(_ index: Int) {
         guard preset.scenes.indices.contains(index) else { return }
+        guard index != sceneIndex else { return }
+        for i in settings.indices { settings[i].asset = host.assetNames[i] }
         preset.scenes[sceneIndex].slots = settings
+        preset.scenes[sceneIndex].irAsset = host.irAssetName
+        preset.scenes[sceneIndex].gateMode = gateMode
+        preset.scenes[sceneIndex].gateThreshold = gateThreshold
+        let next = preset.scenes[index]
+        if !host.running {
+            do {
+                try host.restoreAssets(next.slots.map(\.asset), irName: next.irAsset)
+                labels = host.assetNames.map { $0 ?? "Empty" }
+                irLabel = host.irAssetName ?? "Off"
+                gateMode = next.gateMode; gateThreshold = next.gateThreshold
+                host.configureGate(mode: gateMode, threshold: gateThreshold)
+            } catch { presetStatus = error.localizedDescription; return }
+        } else if next.slots.map(\.asset) != host.assetNames || next.irAsset != host.irAssetName || next.gateMode != gateMode || next.gateThreshold != gateThreshold {
+            presetStatus = "Stop audio to change scene topology or gate"
+            return
+        }
         sceneIndex = index
         preset.selectedScene = index
-        settings = preset.scenes[index].slots
-        for i in settings.indices { settings[i].asset = host.assetNames[i] }
+        settings = next.slots
+        presetStatus = ""
     }
     private func savePreset() {
         do {
@@ -211,8 +229,10 @@ struct RigView: View {
                 if case let .success(urls) = result, let url = urls.first {
                     host.importFile(url, slot: slot)
                     if host.message.hasPrefix("Imported ") {
-                        if let slot { labels[slot] = url.lastPathComponent }
-                        else { irLabel = url.lastPathComponent }
+                        if let slot {
+                            labels[slot] = url.lastPathComponent
+                            settings[slot].asset = host.assetNames[slot]
+                        } else { irLabel = url.lastPathComponent }
                     }
                 }
             }
