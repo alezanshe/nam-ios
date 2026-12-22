@@ -1,18 +1,27 @@
 name: iOS Build
 on:
   workflow_dispatch:
+  push:
+    branches: ['feature/ios-host']
+    paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']
   pull_request:
-    paths:
-      - 'Apps/**'
-      - 'project.yml'
-      - '.github/workflows/ios.yml'
+    paths: ['Apps/**', 'Engine/**', 'Integration/**', 'cmake/**', 'project.yml', '.github/workflows/ios.yml']
 permissions:
   contents: read
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
+      - run: cmake -S Integration -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -G Xcode
+      - run: cmake --build build-ios --config Release --target namcore --parallel 2
       - run: xcodegen generate
-      - run: xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - run: xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO -derivedDataPath build-app build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ios-app
+          path: build-app/Build/Products/Release-iphoneos/NamIOS.app
