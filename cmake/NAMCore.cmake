@@ -10,7 +10,7 @@ file(GLOB_RECURSE NAM_SOURCES CONFIGURE_DEPENDS
   "${namcore_SOURCE_DIR}/NAM/*.cpp"
   "${namcore_SOURCE_DIR}/NAM/*.c")
 add_library(namcore STATIC ${NAM_SOURCES})
-target_compile_features(namcore PUBLIC cxx_std_20)
+target_compile_features(namcore PUBLIC cxx_std_23)
 target_compile_definitions(namcore PUBLIC NAM_ENABLE_A2_FAST NAM_SAMPLE_FLOAT)
 target_include_directories(namcore PUBLIC
   "${namcore_SOURCE_DIR}/NAM"
