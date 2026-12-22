@@ -176,7 +176,7 @@ struct RigView: View {
             }
             .onDisappear { midi.onMessage = nil; midi.stop(); host.stop() }
             .onChange(of: settings) { old, new in
-                for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
+                host.configureScene(new)
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 if case let .success(urls) = result, let url = urls.first {
