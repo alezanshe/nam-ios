@@ -31,6 +31,7 @@ struct RigView: View {
             if let target = learning {
                 bindings.removeAll { $0.target == target || ($0.channel == channel && $0.controller == controller) }
                 bindings.append(MIDIBinding(channel: channel, controller: controller, target: target))
+                if let data = try? JSONEncoder().encode(bindings) { UserDefaults.standard.set(data, forKey: "midi.bindings.v1") }
                 learning = nil
                 midiStatus = "Learned CC \(controller), channel \(channel + 1)"
                 return
@@ -57,7 +58,9 @@ struct RigView: View {
     }
     private func savePreset() {
         do {
+            for i in settings.indices { settings[i].asset = host.assetNames[i] }
             preset.scenes[sceneIndex].slots = settings
+            preset.scenes[sceneIndex].irAsset = host.irAssetName
             preset.selectedScene = sceneIndex
             let store = try PresetStore()
             try store.save(preset)
@@ -67,7 +70,12 @@ struct RigView: View {
     }
     private func loadPreset(_ id: UUID) {
         do {
-            preset = try PresetStore().load(id)
+            let next = try PresetStore().load(id)
+            let scene = next.scenes[next.selectedScene]
+            try host.restoreAssets(scene.slots.map(\.asset), irName: scene.irAsset)
+            preset = next
+            labels = host.assetNames.map { $0 ?? "Empty" }
+            irLabel = host.irAssetName ?? "Off"
             sceneIndex = preset.selectedScene
             settings = preset.scenes[sceneIndex].slots
             presetStatus = "Control preset loaded"
@@ -125,7 +133,7 @@ struct RigView: View {
                     TextField("Preset name", text: $preset.name)
                     Button("Save controls") { savePreset() }
                     ForEach(savedIDs, id: \.self) { id in
-                        Button("Load " + id.uuidString.prefix(8)) { loadPreset(id) }
+                        Button("Load " + id.uuidString.prefix(8)) { loadPreset(id) }.disabled(host.running)
                     }
                     Text(presetStatus).font(.caption)
                 }
@@ -162,7 +170,10 @@ struct RigView: View {
                 }
             }
             .navigationTitle("NAM iOS")
-            .onAppear { savedIDs = (try? PresetStore().list()) ?? [] }
+            .onAppear {
+                savedIDs = (try? PresetStore().list()) ?? []
+                if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"), let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
+            }
             .onDisappear { midi.onMessage = nil; midi.stop(); host.stop() }
             .onChange(of: settings) { old, new in
                 for i in new.indices where old[i] != new[i] { host.configureSlot(i, settings: new[i]) }
