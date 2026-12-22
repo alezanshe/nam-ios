@@ -11,6 +11,29 @@ final class AudioHost: ObservableObject {
     private var audio: OpaquePointer?
     private var models: [Int: URL] = [:]
     private var ir: URL?
+    private var observers: [NSObjectProtocol] = []
+    private var settings = Array(repeating: SlotSettings(), count: 4)
+
+    func configureSlot(_ slot: Int, settings value: SlotSettings) {
+        guard settings.indices.contains(slot), value.inputDb.isFinite, value.outputDb.isFinite else { return }
+        if let audio, let engine = remote_audio_engine(audio) {
+            guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { message = "Slot update failed"; return }
+        }
+        settings[slot] = value
+    }
+
+    private func observeSession() {
+        guard observers.isEmpty else { return }
+        for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.running else { return }
+                    self.stop()
+                    self.message = "Audio route or session changed; restart manually"
+                }
+            })
+        }
+    }
 
     func start() async {
         guard !running else { return }
@@ -43,6 +66,10 @@ final class AudioHost: ObservableObject {
                     throw HostError.failure("IR load failed")
                 }
             }
+            for (slot, value) in settings.enumerated() {
+                guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { throw HostError.failure("Slot configuration failed") }
+            }
+            observeSession()
             guard remote_audio_start(next) == 0 else { throw HostError.failure("Audio start failed") }
             running = true
             message = "USB audio active"
@@ -53,6 +80,8 @@ final class AudioHost: ObservableObject {
     }
 
     func stop() {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
         if let audio { remote_audio_destroy(audio) }
         audio = nil
         running = false
