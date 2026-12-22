@@ -43,12 +43,12 @@ struct RigView: View {
                         HStack {
                             Text("Input")
                             Slider(value: $settings[i].inputDb, in: -24...12, step: 0.5)
-                            Text("\\(settings[i].inputDb, specifier: \"%.1f\") dB").monospacedDigit()
+                            Text("\(settings[i].inputDb, specifier: "%.1f") dB").monospacedDigit()
                         }
                         HStack {
                             Text("Output")
                             Slider(value: $settings[i].outputDb, in: -24...12, step: 0.5)
-                            Text("\\(settings[i].outputDb, specifier: \"%.1f\") dB").monospacedDigit()
+                            Text("\(settings[i].outputDb, specifier: "%.1f") dB").monospacedDigit()
                         }
                     }
                 }
