@@ -8,11 +8,63 @@ struct NamIOSApp: App {
     }
 }
 
+
+private struct GainDial: View {
+    let name: String
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    @State private var dragStart: Float?
+    private var fraction: Double { Double(min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))) }
+    private func adjust(_ amount: Float) {
+        value = min(range.upperBound, max(range.lowerBound, value + amount))
+    }
+    var body: some View {
+        VStack(spacing: 5) {
+            Text(name.uppercased()).font(.caption2.bold()).foregroundStyle(.secondary)
+            ZStack {
+                Circle().trim(from: 0, to: 0.75)
+                    .stroke(Color.gray.opacity(0.35), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                Circle().trim(from: 0, to: 0.75 * fraction)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                Circle().fill(Color.gray.opacity(0.22)).padding(10)
+                Capsule().fill(Color.primary).frame(width: 3, height: 13)
+                    .offset(y: -19)
+                    .rotationEffect(.degrees(-135 + 270 * fraction))
+            }
+            .frame(width: 68, height: 68)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    if dragStart == nil { dragStart = value }
+                    let delta = Float(-gesture.translation.height + gesture.translation.width) / 140
+                    let next = (dragStart ?? value) + delta * (range.upperBound - range.lowerBound)
+                    value = min(range.upperBound, max(range.lowerBound, (next * 2).rounded() / 2))
+                }
+                .onEnded { _ in dragStart = nil })
+            .onTapGesture(count: 2) { value = min(range.upperBound, max(range.lowerBound, 0)) }
+            Text("\(value, specifier: "%.1f") dB").font(.caption.monospacedDigit())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(Text("\(value, specifier: "%.1f") decibels"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: adjust(0.5)
+            case .decrement: adjust(-0.5)
+            @unknown default: break
+            }
+        }
+    }
+}
+
 struct RigView: View {
     @StateObject private var host = AudioHost()
     @State private var importing = false
     private enum Screen: String, CaseIterable { case live = "Live", rig = "Rig", library = "Presets", setup = "Setup" }
     @State private var screen: Screen = .live
+    @State private var stageMode = false
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -289,16 +341,16 @@ struct RigView: View {
                     }.disabled(host.busy)
                 }
                 Toggle("Enabled", isOn: $settings[i].enabled)
-                HStack {
-                    Text("Input")
-                    Slider(value: $settings[i].inputDb, in: -24...12, step: 0.5)
-                    Text("\(settings[i].inputDb, specifier: "%.1f") dB").monospacedDigit()
+                HStack(spacing: 32) {
+                    GainDial(name: "Input", value: $settings[i].inputDb, range: -24...12)
+                    GainDial(name: "Output", value: $settings[i].outputDb, range: -24...12)
+                    Spacer(minLength: 0)
+                    Button("Reset") {
+                        settings[i].inputDb = 0
+                        settings[i].outputDb = 0
+                    }.buttonStyle(.borderless)
                 }
-                HStack {
-                    Text("Output")
-                    Slider(value: $settings[i].outputDb, in: -24...12, step: 0.5)
-                    Text("\(settings[i].outputDb, specifier: "%.1f") dB").monospacedDigit()
-                }
+                .disabled(host.starting)
             }
         }
     }
@@ -318,6 +370,35 @@ struct RigView: View {
         }
     }
 
+
+    private var stageSection: some View {
+        Section {
+            Text(preset.name).font(.title.bold())
+            Text(preset.scenes[sceneIndex].name).font(.largeTitle.bold())
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135))], spacing: 12) {
+                ForEach(0..<8, id: \.self) { i in
+                    Button { selectScene(i) } label: {
+                        VStack(spacing: 8) {
+                            Text("\(i + 1)").font(.title.bold().monospacedDigit())
+                            Text(preset.scenes[i].name).font(.headline).lineLimit(2)
+                        }.frame(maxWidth: .infinity, minHeight: 100)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(sceneIndex == i ? Color.accentColor : Color.gray)
+                    .accessibilityAddTraits(sceneIndex == i ? .isSelected : [])
+                    .disabled(host.starting)
+                }
+            }
+            Button {
+                host.setOutput(db: host.outputDb, muted: !host.muted)
+            } label: {
+                Label(host.muted ? "UNMUTE" : "MUTE", systemImage: host.muted ? "speaker.slash.fill" : "speaker.wave.2")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+            }.buttonStyle(.borderedProminent).tint(host.muted ? Color.orange : Color.gray)
+            Text(host.message).font(.caption)
+            if !presetStatus.isEmpty { Text(presetStatus).foregroundStyle(.orange) }
+        }
+    }
 
     private var liveSection: some View {
         Section {
@@ -395,6 +476,9 @@ struct RigView: View {
     var body: some View {
         NavigationStack {
             List {
+                if stageMode {
+                    stageSection
+                } else {
                 Picker("Screen", selection: $screen) {
                     ForEach(Screen.allCases, id: \.self) { page in Text(page.rawValue).tag(page) }
                 }.pickerStyle(.segmented)
@@ -413,9 +497,15 @@ struct RigView: View {
                     audioSection
                     midiSection
                 }
+                }
             }
             .navigationTitle("NAM iOS")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(stageMode ? "Exit stage" : "Stage") { stageMode.toggle() }
+                }
+            }
             .preferredColorScheme(.dark)
             .onAppear {
                 refreshPresets()
