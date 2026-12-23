@@ -1,4 +1,5 @@
 #include "RemoteAudio.h"
+#include "LiveGraph.hpp"
 #include <AudioToolbox/AudioToolbox.h>
 #include <mach/mach_time.h>
 #include <mach/kern_return.h>
@@ -10,7 +11,8 @@
 
 struct RemoteAudio {
     AudioUnit unit=nullptr;
-    NamEngine* engine=nullptr;
+    LiveGraph<NamEngine> graphs{nam_engine_destroy};
+    bool fadeIn=false;
     std::vector<float> input, mono;
     UInt32 inputs=0, outputs=0, channel=0;
     double rate=48000, nsPerTick=1;
@@ -21,7 +23,6 @@ struct RemoteAudio {
     std::atomic<int32_t> lastError{0};
     ~RemoteAudio() {
         if(unit) { AudioOutputUnitStop(unit); AudioUnitUninitialize(unit); AudioComponentInstanceDispose(unit); }
-        nam_engine_destroy(engine);
     }
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<uint64_t>::is_always_lock_free);
@@ -61,7 +62,10 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
         a->mono[f]=std::isfinite(x)?x:0.f;
         inPeak=std::max(inPeak,std::abs(a->mono[f]));
     }
-    nam_engine_process(a->engine,a->mono.data(),frames);
+    const bool switching=a->graphs.ready();
+    nam_engine_process(a->graphs.active(),a->mono.data(),frames);
+    // Fade down and up across the graph boundary without doubling DSP load.
+    const UInt32 fadeCount=std::max(1u,std::min(frames,static_cast<UInt32>(a->rate*.005)));
     auto* dst=static_cast<float*>(b.mData);
     const float target=a->target.load(std::memory_order_relaxed);
     const float delta=1.f/static_cast<float>(std::max(1.,a->rate*.015));
@@ -70,10 +74,14 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
         a->gain+=std::clamp(target-a->gain,-delta,delta);
         const float x=a->mono[f];
         if(std::abs(x)>=.999f) ++clipped;
-        const float y=std::isfinite(x)?std::clamp(x*a->gain,-1.f,1.f):0.f;
+        float fade=1.f;
+        if(a->fadeIn && f<fadeCount)fade*=static_cast<float>(f+1)/fadeCount;
+        if(switching && f>=frames-fadeCount)fade*=static_cast<float>(frames-1-f)/fadeCount;
+        const float y=std::isfinite(x)?std::clamp(x*a->gain*fade,-1.f,1.f):0.f;
         outPeak=std::max(outPeak,std::abs(y));
         for(UInt32 c=0;c<std::min(2u,a->outputs);++c)dst[f*a->outputs+c]=y;
     }
+    a->fadeIn=switching && a->graphs.swapAtBoundary();
     // Hold peaks briefly enough for a low-frequency UI poll; no main-thread callback.
     if(flags && outPeak>0.f)*flags &= ~kAudioUnitRenderAction_OutputIsSilence;
     const float decay=std::exp(-static_cast<float>(frames/(a->rate*.25)));
@@ -122,15 +130,19 @@ extern "C" RemoteAudio* remote_audio_create(double rate, uint32_t channel, int32
         fmt.mChannelsPerFrame=a->outputs;fmt.mBytesPerFrame=4*a->outputs;fmt.mBytesPerPacket=fmt.mBytesPerFrame;
         if((s=AudioUnitSetProperty(a->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Input,0,&fmt,sizeof(fmt))))return fail(s);
         a->mono.resize(maxFrames); a->input.resize(static_cast<size_t>(maxFrames)*a->inputs);
-        a->engine=nam_engine_create(rate,maxFrames);
-        if(!a->engine)return fail(kAudio_ParamError);
+        auto* initial=nam_engine_create(rate,maxFrames);
+        if(!initial)return fail(kAudio_ParamError);
+        if(!a->graphs.initialize(initial)){nam_engine_destroy(initial);return fail(kAudio_ParamError);}
         AURenderCallbackStruct cb{render,a.get()};
         if((s=AudioUnitSetProperty(a->unit,kAudioUnitProperty_SetRenderCallback,kAudioUnitScope_Input,0,&cb,sizeof(cb))))return fail(s);
         if((s=AudioUnitInitialize(a->unit)))return fail(s);
         return a.release();
     }catch(...){return fail(kAudio_ParamError);}
 }
-extern "C" NamEngine* remote_audio_engine(RemoteAudio* a){return a?a->engine:nullptr;}
+extern "C" NamEngine* remote_audio_engine(RemoteAudio* a){return a?a->graphs.control():nullptr;}
+extern "C" int remote_audio_replace_engine(RemoteAudio* a,NamEngine* next){
+    return a && next && a->graphs.publish(next) ? 0 : -1;
+}
 extern "C" int remote_audio_start(RemoteAudio* a){return a?AudioOutputUnitStart(a->unit):-1;}
 extern "C" int remote_audio_stop(RemoteAudio* a){return a?AudioOutputUnitStop(a->unit):-1;}
 extern "C" void remote_audio_set_output(RemoteAudio* a,float db,int muted) {
@@ -138,8 +150,10 @@ extern "C" void remote_audio_set_output(RemoteAudio* a,float db,int muted) {
 }
 extern "C" void remote_audio_stats(RemoteAudio* a,RemoteAudioStats* s) {
     if(!a||!s)return;
+    a->graphs.collect();
     *s={a->callbacks.load(),a->misses.load(),a->errors.load(),a->clips.load(),
         a->frames.load(),a->inputs,a->outputs,a->lastError.load(),
         a->inputPeak.load(),a->outputPeak.load(),a->load.load()};
 }
 extern "C" void remote_audio_destroy(RemoteAudio* a){delete a;}
+

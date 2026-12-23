@@ -15,3 +15,9 @@ add_test(NAME realtime_tests COMMAND realtime_tests)
 add_executable(rate_tests Tests/DSP/RateAdapterTests.cpp)
 target_include_directories(rate_tests PRIVATE Engine/DSP)
 add_test(NAME rate_tests COMMAND rate_tests)
+
+
+add_executable(live_graph_tests Tests/DSP/LiveGraphTests.cpp)
+target_include_directories(live_graph_tests PRIVATE Engine/Audio)
+target_link_libraries(live_graph_tests PRIVATE Threads::Threads)
+add_test(NAME live_graph_tests COMMAND live_graph_tests)

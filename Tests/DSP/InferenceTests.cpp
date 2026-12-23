@@ -109,6 +109,27 @@ int main(int argc,char** argv) {
         signal.fill(0);signal[0]=.5f;
         engine.process(signal.data(),signal.size());
         check(std::abs(signal[0]-.25f)<1e-6f,"Bypassed chain IR first tap mismatch");
+        // WAV IRs are also valid serial slot processors.
+        namios::Engine mixed;
+        mixed.prepare(48000,64);
+        mixed.load(0,model);
+        mixed.load(1,ir);
+        signal.fill(0);signal[0]=.5f;
+        mixed.process(signal.data(),signal.size());
+        check(std::abs(signal[0]-.125f)<1e-6f,"NAM plus WAV slot first tap mismatch");
+        check(std::abs(signal[1]-.0625f)<1e-6f,"NAM plus WAV slot second tap mismatch");
+
+        // Internal floating-point headroom must survive until the master gain.
+        namios::Engine headroom;
+        headroom.prepare(48000,64);
+        headroom.load(0,model);
+        headroom.configure(0,true,0,12);
+        warm.fill(0);
+        headroom.process(warm.data(),warm.size());
+        signal.fill(0);signal[0]=.8f;
+        headroom.process(signal.data(),signal.size());
+        check(std::abs(signal[0]-.4f*std::pow(10.f,.6f))<1e-5f,"Premature internal clipping");
         fs::remove(model);fs::remove(ir);
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }
+
