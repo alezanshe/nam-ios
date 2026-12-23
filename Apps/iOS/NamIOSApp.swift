@@ -57,7 +57,8 @@ struct RigView: View {
     @State private var libraryNames: [String] = []
     @State private var libraryError = ""
     @AppStorage("audio.autoStartUSB") private var autoStartUSB = true
-    @State private var attemptedUSB = false
+    @State private var nextUSBProbe = Date.distantPast
+    @State private var initialUSBProbe = true
     @State private var lastUSBInputs: Set<String>?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("audio.inputChannel") private var inputChannel = 0
@@ -190,28 +191,33 @@ struct RigView: View {
     }
 
     private func autoConnectUSB() async {
-        guard scenePhase == .active else { return }
+        guard scenePhase == .active, autoStartUSB, !host.busy,
+              editor == nil, !importing else { return }
         let session = AVAudioSession.sharedInstance()
-        // Discover the connection even while editing or playing, without activating audio.
-        if autoStartUSB && !host.busy && session.category != .playAndRecord {
+        if session.category != .playAndRecord {
             do { try session.setCategory(.playAndRecord, mode: .measurement, options: []) }
             catch { return }
         }
-        guard let ids = usbInputIDs(session) else { return }
+        let ids = usbInputIDs(session) ?? []
+        let routed = session.currentRoute.inputs.contains { $0.portType == .usbAudio }
+            || session.currentRoute.outputs.contains { $0.portType == .usbAudio }
         if ids != lastUSBInputs {
             lastUSBInputs = ids
-            attemptedUSB = host.busy
+            nextUSBProbe = .distantPast
         }
-        guard autoStartUSB, !ids.isEmpty, !attemptedUSB, !host.busy,
-              editor == nil, !importing else { return }
-        attemptedUSB = true
+        // One initial activation also covers USB routes hidden until activation.
+        // Subsequent retries require USB evidence and are rate limited.
+        guard initialUSBProbe || !ids.isEmpty || routed else { return }
+        guard Date() >= nextUSBProbe else { return }
+        initialUSBProbe = false
+        nextUSBProbe = Date().addingTimeInterval(5)
         await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames)
+        nextUSBProbe = Date().addingTimeInterval(5)
     }
 
     private func retryAudio() {
         guard !host.busy else { return }
-        if let ids = usbInputIDs(AVAudioSession.sharedInstance()) { lastUSBInputs = ids }
-        attemptedUSB = true
+        nextUSBProbe = Date().addingTimeInterval(5)
         Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) }
     }
 
