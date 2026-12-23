@@ -65,6 +65,8 @@ struct RigView: View {
     private enum Screen: String, CaseIterable { case live = "Live", rig = "Rig", library = "Presets", setup = "Setup" }
     @State private var screen: Screen = .live
     @State private var stageMode = false
+    @State private var draggedSlot: Int?
+    @State private var presetQuery = ""
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -298,7 +300,9 @@ struct RigView: View {
             TextField("Preset name", text: $preset.name)
             Button("Save controls") { savePreset() }
             Button("Save as new preset") { preset.id = UUID(); savePreset() }
-            ForEach(savedPresets) { saved in
+            TextField("Search presets", text: $presetQuery)
+                .autocorrectionDisabled()
+            ForEach(savedPresets.filter { presetQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(presetQuery) }) { saved in
                 Button(saved.name) { loadPreset(saved.id) }.disabled(host.busy)
             }
             Text(presetStatus).font(.caption)
@@ -370,6 +374,59 @@ struct RigView: View {
         }
     }
 
+
+
+    private var routingSection: some View {
+        Section("Signal flow") {
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.right.circle").accessibilityLabel("USB input")
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Text("GATE").font(.caption2.bold())
+                    ForEach(0..<4, id: \.self) { i in
+                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        routingTile(i)
+                    }
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Text("IR").font(.caption2.bold())
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Image(systemName: "speaker.wave.2").accessibilityLabel("USB output")
+                }.padding(.vertical, 8)
+            }
+            Text(host.busy ? "Stop audio to reorder models." : "Drag a NAM block onto another to swap positions.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func routingTile(_ i: Int) -> some View {
+        let tile = VStack(spacing: 5) {
+            Text("NAM \(i + 1)").font(.caption.bold())
+            Text(labels[i]).font(.caption2).lineLimit(2)
+            Image(systemName: host.assetNames[i] == nil ? "minus.circle" : (settings[i].enabled ? "power.circle.fill" : "power.circle"))
+                .foregroundStyle(host.assetNames[i] != nil && settings[i].enabled ? Color.green : Color.secondary)
+        }
+        .frame(width: 82, height: 72)
+        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityLabel("NAM \(i + 1), \(labels[i])")
+        return Group {
+            if host.busy {
+                tile
+            } else {
+                tile
+                    .onDrag {
+                        draggedSlot = i
+                        return NSItemProvider(object: "nam-slot-\(i)" as NSString)
+                    }
+                    .onDrop(of: [.plainText], isTargeted: nil) { providers in
+                        guard !host.busy, let source = draggedSlot, source != i,
+                              (0..<4).contains(source), !providers.isEmpty else { return false }
+                        draggedSlot = nil
+                        swapSlots(source, i)
+                        return true
+                    }
+            }
+        }
+    }
 
     private var stageSection: some View {
         Section {
@@ -487,6 +544,7 @@ struct RigView: View {
                     liveSection
                     scenesSection
                 case .rig:
+                    routingSection
                     gateSection
                     chainSection
                     irSection
