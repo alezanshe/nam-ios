@@ -69,6 +69,7 @@ struct RigView: View {
     @State private var midiConnected = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private func receiveMIDI(_ message: MIDIMessage) {
         switch message {
@@ -195,8 +196,15 @@ struct RigView: View {
                     Image(systemName: "waveform")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(RigColor.accent)
-                    Text("NAM")
-                        .font(.system(.title3, design: .monospaced).weight(.heavy))
+                    if screen == .live {
+                        Text(sceneTitle(sceneIndex))
+                            .font(.headline.weight(.semibold))
+                            .lineLimit(1)
+                            .accessibilityLabel("Current scene, " + sceneTitle(sceneIndex))
+                    } else {
+                        Text("NAM")
+                            .font(.system(.title3, design: .monospaced).weight(.heavy))
+                    }
                 }
                 HStack(spacing: 5) {
                     Circle().fill(host.running ? RigColor.accent : (host.starting ? RigColor.amber : RigColor.secondary))
@@ -266,14 +274,7 @@ struct RigView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if host.message != "Stopped" && host.message != "USB audio active" && !host.message.isEmpty {
-                // All messages, including interface/permission failures, stay visible.
-                Text(host.message)
-                    .font(.caption)
-                    .foregroundStyle(host.running ? RigColor.secondary : RigColor.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Audio status: " + host.message)
-            }
+
         }
     }
 
@@ -282,6 +283,13 @@ struct RigView: View {
         Text("\(host.bufferDuration * 1000, specifier: "%.2f") ms buffer")
         Text("DSP \(host.stats.load_percent, specifier: "%.0f")%")
             .foregroundStyle(host.stats.load_percent >= 80 ? RigColor.amber : RigColor.secondary)
+    }
+
+    private func sceneTitle(_ index: Int) -> String {
+        let name = preset.scenes[index].name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultName = "Scene \(index + 1)"
+        if name.isEmpty || name == defaultName { return defaultName }
+        return "\(index + 1) · " + name
     }
 
     private var presetHeader: some View {
@@ -296,7 +304,7 @@ struct RigView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(RigColor.secondary)
                     }
-                    Text("Scene \(sceneIndex + 1) · \(preset.scenes[sceneIndex].name)")
+                    Text(sceneTitle(sceneIndex))
                         .font(.caption)
                         .foregroundStyle(RigColor.accent)
                         .lineLimit(1)
@@ -349,64 +357,78 @@ struct RigView: View {
         .contentShape(Rectangle())
     }
 
-    private func modelCard(_ index: Int, live: Bool = false) -> some View {
-        let exists = host.assetNames[index] != nil
-        let enabled = exists && settings[index].enabled
-        let status = exists ? (enabled ? "Active" : "Bypassed") : "Empty"
-        return HStack(spacing: 0) {
-            Button {
-                if live && exists { settings[index].enabled.toggle() }
-                else { openEditor(.model(index)) }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text(String(format: "%02d NAM", index + 1))
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                        Circle().fill(enabled ? RigColor.accent : RigColor.secondary)
-                            .frame(width: 5, height: 5)
+    @ViewBuilder private func modelCard(_ index: Int, live: Bool = false) -> some View {
+        if let file = host.assetNames[index] {
+            let enabled = settings[index].enabled
+            let name = assetTitle(file, fallback: file)
+            HStack(spacing: 0) {
+                Button {
+                    if live { settings[index].enabled.toggle() }
+                    else { openEditor(.model(index)) }
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("NAM \(index + 1) · " + (enabled ? "On" : "Bypass"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
+                            Text(name).font(.subheadline.weight(.semibold))
+                                .lineLimit(2).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                        if live {
+                            Image(systemName: "power")
+                                .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
+                        }
                     }
-                    .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
-                    Text(assetTitle(host.assetNames[index], fallback: "Add capture"))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(status)
-                        .font(.caption2)
-                        .foregroundStyle(RigColor.secondary)
+                    .padding(.leading, 10)
+                    .padding(.trailing, live ? 10 : 0)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .buttonStyle(.plain)
+                .accessibilityLabel("NAM \(index + 1), " + name)
+                .accessibilityValue(enabled ? "On" : "Bypassed")
+                .accessibilityHint(live ? "Toggles bypass" : "Edit capture and gain")
+                if !live {
+                    Button { settings[index].enabled.toggle() } label: {
+                        Image(systemName: "power")
+                            .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(enabled ? "Bypass NAM \(index + 1)" : "Enable NAM \(index + 1)")
+                }
+            }
+            .disabled(host.starting)
+            .background(RigColor.control, in: RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(enabled ? RigColor.accent.opacity(0.65) : RigColor.border)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            Button { openEditor(.model(index)) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: host.busy ? "lock" : "plus")
+                        .font(.subheadline.weight(.medium))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("NAM \(index + 1)").font(.caption2.weight(.medium))
+                        Text(host.busy ? "Empty" : "Add capture").font(.subheadline.weight(.medium))
+                    }
+                }
+                .foregroundStyle(RigColor.secondary)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(host.starting)
-            .accessibilityLabel("NAM \(index + 1), " + assetTitle(host.assetNames[index], fallback: "empty"))
-            .accessibilityValue(status)
-            .accessibilityHint(live && exists ? "Toggles bypass" : "Opens model controls")
-            Button {
-                if exists { settings[index].enabled.toggle() }
-                else { openEditor(.model(index)) }
-            } label: {
-                Image(systemName: exists ? "power" : "plus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
-                    .frame(width: 44, height: 44)
-                    .background(alignment: .center) {
-                        Circle().fill(enabled ? RigColor.accent.opacity(0.13) : Color.clear)
-                            .frame(width: 30, height: 30)
-                    }
-                    .contentShape(Rectangle())
+            .overlay {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(RigColor.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .allowsHitTesting(false)
             }
-            .buttonStyle(.plain)
-            .disabled(host.starting || (!exists && host.busy))
-            .accessibilityLabel(exists ? (enabled ? "Bypass NAM \(index + 1)" : "Enable NAM \(index + 1)") : "Add NAM \(index + 1)")
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 2)
-        .padding(.vertical, 6)
-        .background(RigColor.control.opacity(enabled ? 1 : 0.65), in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(enabled ? RigColor.accent.opacity(0.65) : RigColor.border, lineWidth: 1)
+            .disabled(host.busy)
+            .accessibilityLabel(host.busy ? "NAM \(index + 1), empty" : "Add capture to NAM \(index + 1)")
         }
     }
 
@@ -523,30 +545,39 @@ struct RigView: View {
         VStack(alignment: .leading, spacing: 12) {
             presetHeader
             statusText
-            meters
             chain
+            meters
             scenes
         }
     }
 
     private var livePage: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            presetHeader
+        let wide = horizontalSizeClass == .regular || verticalSizeClass == .compact
+        let split = wide && !dynamicTypeSize.isAccessibilitySize
+        let layout = split ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                           : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        return VStack(alignment: .leading, spacing: 12) {
             statusText
-            meters
-            RigPanel {
-                RigSectionTitle(title: "Scenes", detail: "\(sceneIndex + 1)/8")
-                sceneGrid(live: true)
-            }
-            RigPanel {
-                RigSectionTitle(title: "Captures")
-                Text("Gate: " + gateName + " · IR: " + assetTitle(host.irAssetName, fallback: "Off"))
-                    .font(.caption)
-                    .foregroundStyle(RigColor.secondary)
-                    .lineLimit(2)
-                LazyVGrid(columns: modelColumns, spacing: 8) {
-                    ForEach(0..<4, id: \.self) { i in modelCard(i, live: true) }
+            layout {
+                RigPanel {
+                    RigSectionTitle(title: preset.name, detail: "Scenes")
+                    sceneGrid(live: true)
                 }
+                VStack(alignment: .leading, spacing: 12) {
+                    RigPanel {
+                        RigSectionTitle(title: "Captures")
+                        Text("Gate: " + gateName + " · IR: " + assetTitle(host.irAssetName, fallback: "Off"))
+                            .font(.caption)
+                            .foregroundStyle(RigColor.secondary)
+                            .lineLimit(2)
+                        let count = dynamicTypeSize.isAccessibilitySize ? 1 : 2
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: count), spacing: 8) {
+                            ForEach(0..<4, id: \.self) { i in modelCard(i, live: true) }
+                        }
+                    }
+                    meters
+                }
+                .frame(maxWidth: .infinity)
             }
         }
     }
@@ -580,6 +611,7 @@ struct RigView: View {
     }
 
     private func importResult(_ result: Result<[URL], Error>, target: Editor) {
+        let wasEmpty = target.slot.map { host.assetNames[$0] == nil } ?? (host.irAssetName == nil)
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
@@ -587,7 +619,8 @@ struct RigView: View {
             if host.message.hasPrefix("Imported ") {
                 if let slot = target.slot { settings[slot].asset = host.assetNames[slot] }
                 libraryError = ""
-                refreshLibrary(target)
+                if wasEmpty { editor = nil }
+                else { refreshLibrary(target) }
             } else {
                 libraryError = host.message
             }
@@ -628,6 +661,7 @@ struct RigView: View {
                         try host.selectLibraryAsset(name, slot: target.slot)
                         if let index = target.slot { settings[index].asset = name }
                         libraryError = ""
+                        if current == nil { editor = nil }
                     } catch { libraryError = error.localizedDescription }
                 } label: {
                     HStack(spacing: 10) {
@@ -756,7 +790,9 @@ struct RigView: View {
                     case .gate:
                         gateControls
                     case .model(let index):
-                        modelControls(index)
+                        if host.assetNames[index] != nil {
+                            modelControls(index)
+                        }
                         assetPicker(target)
                     case .cabinet:
                         RigPanel {
@@ -998,6 +1034,15 @@ struct RigView: View {
     var body: some View {
         VStack(spacing: 0) {
             transport
+            if !host.message.isEmpty && host.message != "Stopped" && host.message != "USB audio active" {
+                Text(host.message)
+                    .font(.caption)
+                    .foregroundStyle(RigColor.secondary)
+                    .frame(maxWidth: 932, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+                    .accessibilityLabel("Audio status: " + host.message)
+            }
             Divider().overlay(RigColor.border)
             ScrollView {
                 Group {
