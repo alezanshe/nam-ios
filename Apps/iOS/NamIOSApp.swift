@@ -67,6 +67,10 @@ struct RigView: View {
     @State private var stageMode = false
     @State private var draggedSlot: Int?
     @State private var presetQuery = ""
+    @State private var assetQuery = ""
+    @State private var libraryNames: [String] = []
+    @State private var showingLibrary = false
+    @State private var libraryError = ""
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -321,6 +325,43 @@ struct RigView: View {
         }.disabled(host.busy)
     }
 
+
+    private func openLibrary(slot index: Int?) {
+        guard !host.busy else { return }
+        slot = index
+        assetQuery = ""
+        libraryError = ""
+        do { libraryNames = try host.libraryAssets(ext: index == nil ? "wav" : "nam") }
+        catch { libraryNames = []; libraryError = error.localizedDescription }
+        showingLibrary = true
+    }
+
+    private var assetLibrary: some View {
+        NavigationStack {
+            List {
+                if !libraryError.isEmpty { Text(libraryError).foregroundStyle(.red) }
+                if libraryNames.isEmpty { Text("No imported assets yet").foregroundStyle(.secondary) }
+                ForEach(libraryNames.filter { assetQuery.isEmpty || (AudioHost.displayName($0) ?? $0).localizedCaseInsensitiveContains(assetQuery) }, id: \.self) { name in
+                    Button {
+                        do {
+                            try host.selectLibraryAsset(name, slot: slot)
+                            if let slot {
+                                labels[slot] = AudioHost.displayName(name) ?? name
+                                settings[slot].asset = name
+                            } else { irLabel = AudioHost.displayName(name) ?? name }
+                            showingLibrary = false
+                        } catch { libraryError = error.localizedDescription }
+                    } label: {
+                        Label(AudioHost.displayName(name) ?? name, systemImage: slot == nil ? "speaker.wave.2" : "waveform")
+                    }.disabled(host.busy)
+                }
+            }
+            .searchable(text: $assetQuery, prompt: "Search local assets")
+            .navigationTitle(slot == nil ? "IR library" : "NAM library")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showingLibrary = false } } }
+        }
+    }
+
     private var chainSection: some View {
         Section("NAM chain") {
             ForEach(0..<4, id: \.self) { i in
@@ -333,6 +374,7 @@ struct RigView: View {
                         Text(labels[i]).foregroundStyle(.secondary)
                     }
                 }.disabled(host.busy)
+                Button("Choose from NAM library") { openLibrary(slot: i) }.disabled(host.busy)
                 HStack {
                     Button("Move up") { if i > 0 { swapSlots(i,i-1) } }.disabled(host.busy || i == 0)
                     Button("Move down") { if i < 3 { swapSlots(i,i+1) } }.disabled(host.busy || i == 3)
@@ -366,6 +408,7 @@ struct RigView: View {
             } label: {
                 HStack { Text("Import WAV"); Spacer(); Text(irLabel) }
             }.disabled(host.busy)
+            Button("Choose from IR library") { openLibrary(slot: nil) }.disabled(host.busy)
             if host.irAssetName != nil {
                 Button("Remove IR", role: .destructive) {
                     host.removeAsset(slot: nil); irLabel = "Off"
@@ -581,6 +624,7 @@ struct RigView: View {
             .onChange(of: settings) { _, new in
                 host.configureScene(new)
             }
+            .sheet(isPresented: $showingLibrary) { assetLibrary }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 if case let .success(urls) = result, let url = urls.first {
                     host.importFile(url, slot: slot)
