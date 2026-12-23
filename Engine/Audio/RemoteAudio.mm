@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -14,7 +15,8 @@ struct RemoteAudio {
     LiveGraph<NamEngine> graphs{nam_engine_destroy};
     bool fadeIn=false;
     std::vector<float> input, mono;
-    UInt32 inputs=0, outputs=0, channel=0;
+    std::vector<uint64_t> inputListStorage;
+    UInt32 inputs=0, outputs=0, channel=0, maxFrames=4096;
     double rate=48000, nsPerTick=1;
     float gain=0, peakIn=0, peakOut=0;
     std::atomic<float> target{0.25118864f}, inputPeak{0}, outputPeak{0}, load{0};
@@ -42,23 +44,30 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
     }
     if(frames>a->mono.size()) return failure(a,kAudioUnitErr_TooManyFramesToProcess);
     if(frames==0) return noErr;
-    // The client ASBD is interleaved; require the matching output buffer shape.
-    if(output->mNumberBuffers!=1) return failure(a,kAudio_ParamError);
-    auto& b=output->mBuffers[0];
-    if(!b.mData || b.mNumberChannels!=a->outputs ||
-       b.mDataByteSize<frames*a->outputs*sizeof(float)) return failure(a,kAudio_ParamError);
-    AudioBufferList input{};
-    input.mNumberBuffers=1;
-    input.mBuffers[0]={a->inputs,frames*a->inputs*static_cast<UInt32>(sizeof(float)),a->input.data()};
+    // The client ASBD is non-interleaved; require the matching output buffer shape.
+    if(output->mNumberBuffers!=a->outputs) return failure(a,kAudio_ParamError);
+    const UInt32 outCount=std::min(2u,a->outputs);
+    for(UInt32 c=0;c<outCount;++c) {
+        const auto& b=output->mBuffers[c];
+        if(!b.mData || b.mNumberChannels!=1 || b.mDataByteSize<frames*sizeof(float))
+            return failure(a,kAudio_ParamError);
+    }
+    auto* input=reinterpret_cast<AudioBufferList*>(a->inputListStorage.data());
+    input->mNumberBuffers=a->inputs;
+    for(UInt32 c=0;c<a->inputs;++c) {
+        input->mBuffers[c]={1,frames*static_cast<UInt32>(sizeof(float)),
+                            a->input.data()+static_cast<size_t>(c)*a->maxFrames};
+    }
     AudioUnitRenderActionFlags inputFlags=0;
-    auto status=AudioUnitRender(a->unit,&inputFlags,timestamp,1,frames,&input);
+    auto status=AudioUnitRender(a->unit,&inputFlags,timestamp,1,frames,input);
     if(status!=noErr)return failure(a,status);
-    if(!input.mBuffers[0].mData || input.mBuffers[0].mDataByteSize<frames*a->inputs*sizeof(float))
+    const auto& inBuf=input->mBuffers[a->channel];
+    if(!inBuf.mData || inBuf.mDataByteSize<frames*sizeof(float))
         return failure(a,kAudio_ParamError);
-    const auto* src=static_cast<const float*>(input.mBuffers[0].mData);
+    const auto* src=static_cast<const float*>(inBuf.mData);
     float inPeak=0, outPeak=0;
     for(UInt32 f=0;f<frames;++f) {
-        float x=src[f*a->inputs+a->channel];
+        const float x=src[f];
         a->mono[f]=std::isfinite(x)?x:0.f;
         inPeak=std::max(inPeak,std::abs(a->mono[f]));
     }
@@ -66,7 +75,6 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
     nam_engine_process(a->graphs.active(),a->mono.data(),frames);
     // Fade down and up across the graph boundary without doubling DSP load.
     const UInt32 fadeCount=std::max(1u,std::min(frames,static_cast<UInt32>(a->rate*.005)));
-    auto* dst=static_cast<float*>(b.mData);
     const float target=a->target.load(std::memory_order_relaxed);
     const float delta=1.f/static_cast<float>(std::max(1.,a->rate*.015));
     uint64_t clipped=0;
@@ -79,7 +87,9 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
         if(switching && f>=frames-fadeCount)fade*=static_cast<float>(frames-1-f)/fadeCount;
         const float y=std::isfinite(x)?std::clamp(x*a->gain*fade,-1.f,1.f):0.f;
         outPeak=std::max(outPeak,std::abs(y));
-        for(UInt32 c=0;c<std::min(2u,a->outputs);++c)dst[f*a->outputs+c]=y;
+        for(UInt32 c=0;c<outCount;++c) {
+            static_cast<float*>(output->mBuffers[c].mData)[f]=y;
+        }
     }
     a->fadeIn=switching && a->graphs.swapAtBoundary();
     // Hold peaks briefly enough for a low-frequency UI poll; no main-thread callback.
@@ -96,12 +106,15 @@ static OSStatus render(void* context,AudioUnitRenderActionFlags* flags,
     a->load.store(static_cast<float>(ratio*100),std::memory_order_relaxed);
     return noErr;
 }
-extern "C" RemoteAudio* remote_audio_create(double rate, uint32_t channel, int32_t* error) {
+extern "C" RemoteAudio* remote_audio_create(double rate, uint32_t input_channels, uint32_t output_channels, uint32_t channel, int32_t* error) {
     auto fail=[error](OSStatus e)->RemoteAudio* { if(error)*error=e; return nullptr; };
     if(error)*error=0;
     if(!std::isfinite(rate)||rate<=0)return fail(kAudio_ParamError);
+    if(!input_channels||input_channels>32||channel>=input_channels||!output_channels||output_channels>32)
+        return fail(kAudio_ParamError);
     try {
-        auto a=std::make_unique<RemoteAudio>(); a->rate=rate; a->channel=channel;
+        auto a=std::make_unique<RemoteAudio>();
+        a->rate=rate; a->inputs=input_channels; a->outputs=output_channels; a->channel=channel;
         mach_timebase_info_data_t tb{};
         if(mach_timebase_info(&tb)!=KERN_SUCCESS || !tb.denom)return fail(kAudio_ParamError);
         a->nsPerTick=static_cast<double>(tb.numer)/tb.denom;
@@ -110,27 +123,23 @@ extern "C" RemoteAudio* remote_audio_create(double rate, uint32_t channel, int32
         if(!component)return fail(kAudio_ParamError);
         OSStatus s=AudioComponentInstanceNew(component,&a->unit);
         if(s)return fail(s);
-        UInt32 enabled=1, maxFrames=4096;
+        UInt32 enabled=1, maxFrames=a->maxFrames;
         if((s=AudioUnitSetProperty(a->unit,kAudioOutputUnitProperty_EnableIO,kAudioUnitScope_Input,1,&enabled,sizeof(enabled))))return fail(s);
         if((s=AudioUnitSetProperty(a->unit,kAudioUnitProperty_MaximumFramesPerSlice,kAudioUnitScope_Global,0,&maxFrames,sizeof(maxFrames))))return fail(s);
-        AudioStreamBasicDescription hardware{};
-        UInt32 size=sizeof(hardware);
-        if((s=AudioUnitGetProperty(a->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Input,1,&hardware,&size)))return fail(s);
-        a->inputs=hardware.mChannelsPerFrame;
-        size=sizeof(hardware);
-        if((s=AudioUnitGetProperty(a->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Output,0,&hardware,&size)))return fail(s);
-        a->outputs=hardware.mChannelsPerFrame;
-        if(!a->inputs||a->inputs>32||channel>=a->inputs||!a->outputs||a->outputs>32)return fail(kAudio_ParamError);
         AudioStreamBasicDescription fmt{};
         fmt.mSampleRate=rate; fmt.mFormatID=kAudioFormatLinearPCM;
-        fmt.mFormatFlags=kAudioFormatFlagsNativeFloatPacked;
-        fmt.mFramesPerPacket=1;fmt.mBitsPerChannel=32;
-        fmt.mChannelsPerFrame=a->inputs;fmt.mBytesPerFrame=4*a->inputs;fmt.mBytesPerPacket=fmt.mBytesPerFrame;
+        fmt.mFormatFlags=kAudioFormatFlagsNativeFloatPacked|kAudioFormatFlagIsNonInterleaved;
+        fmt.mFramesPerPacket=1; fmt.mBitsPerChannel=32;
+        fmt.mBytesPerFrame=sizeof(float); fmt.mBytesPerPacket=sizeof(float);
+        fmt.mChannelsPerFrame=a->inputs;
         if((s=AudioUnitSetProperty(a->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Output,1,&fmt,sizeof(fmt))))return fail(s);
-        fmt.mChannelsPerFrame=a->outputs;fmt.mBytesPerFrame=4*a->outputs;fmt.mBytesPerPacket=fmt.mBytesPerFrame;
+        fmt.mChannelsPerFrame=a->outputs;
         if((s=AudioUnitSetProperty(a->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Input,0,&fmt,sizeof(fmt))))return fail(s);
-        a->mono.resize(maxFrames); a->input.resize(static_cast<size_t>(maxFrames)*a->inputs);
-        auto* initial=nam_engine_create(rate,maxFrames);
+        a->mono.resize(a->maxFrames);
+        a->input.resize(static_cast<size_t>(a->maxFrames)*a->inputs);
+        const size_t listBytes=offsetof(AudioBufferList,mBuffers)+sizeof(AudioBuffer)*a->inputs;
+        a->inputListStorage.resize((listBytes+sizeof(uint64_t)-1)/sizeof(uint64_t));
+        auto* initial=nam_engine_create(rate,a->maxFrames);
         if(!initial)return fail(kAudio_ParamError);
         if(!a->graphs.initialize(initial)){nam_engine_destroy(initial);return fail(kAudio_ParamError);}
         AURenderCallbackStruct cb{render,a.get()};

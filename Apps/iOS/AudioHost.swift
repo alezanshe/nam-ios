@@ -11,8 +11,36 @@ final class AudioHost: ObservableObject {
     @Published private(set) var routeName = ""
     @Published private(set) var outputDb: Float = -12
     @Published private(set) var muted = false
+    @Published private(set) var routeRevision = 0
     var busy: Bool { running || starting }
     private var startToken = UUID()
+    nonisolated(unsafe) private var routeObserver: NSObjectProtocol?
+
+    init() {
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.routeRevision &+= 1
+                guard self.running else { return }
+                let session = AVAudioSession.sharedInstance()
+                guard !self.routeMatches(session) else {
+                    self.bufferDuration = session.ioBufferDuration
+                    return
+                }
+                self.stopForSessionChange("USB route or format changed; reconnect or retry", session: session)
+            }
+        }
+    }
+
+    deinit {
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
+    }
 
     func setOutput(db: Float, muted: Bool) {
         guard db.isFinite else { return }
@@ -73,15 +101,17 @@ final class AudioHost: ObservableObject {
     private var activeOutputChannels = 0
 
     private func routeSignature(_ session: AVAudioSession) -> [String] {
-        session.currentRoute.inputs.map { "in:" + $0.portType.rawValue + ":" + $0.uid } +
-        session.currentRoute.outputs.map { "out:" + $0.portType.rawValue + ":" + $0.uid }
+        (session.currentRoute.inputs.map { "in:" + $0.portType.rawValue + ":" + $0.uid } +
+         session.currentRoute.outputs.map { "out:" + $0.portType.rawValue + ":" + $0.uid }).sorted()
     }
 
     private func hasUSBRoute(_ session: AVAudioSession) -> Bool {
         let route = session.currentRoute
-        return !route.inputs.isEmpty && !route.outputs.isEmpty &&
-            route.inputs.allSatisfy({ $0.portType == .usbAudio }) &&
-            route.outputs.allSatisfy({ $0.portType == .usbAudio }) &&
+        let validInput = !route.inputs.isEmpty && route.inputs.allSatisfy { $0.portType == .usbAudio }
+        let validOutput = !route.outputs.isEmpty && route.outputs.allSatisfy {
+            $0.portType == .usbAudio || $0.portType == .headphones || $0.portType == .lineOut
+        }
+        return validInput && validOutput &&
             session.inputNumberOfChannels > 0 && session.outputNumberOfChannels > 0
     }
 
@@ -108,23 +138,13 @@ final class AudioHost: ObservableObject {
     private func observeSession() {
         guard observers.isEmpty else { return }
         let token = startToken
-        for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
+        for name in [AVAudioSession.interruptionNotification,
                      AVAudioSession.mediaServicesWereResetNotification, AVAudioSession.mediaServicesWereLostNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 let interruption = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
                 Task { @MainActor in
                     guard let self, self.running, self.startToken == token else { return }
                     let session = AVAudioSession.sharedInstance()
-                    if name == AVAudioSession.routeChangeNotification {
-                        // A route notification alone does not mean the USB hardware changed.
-                        // RemoteIO accepts varying callback frame counts; a changed buffer is benign.
-                        guard !self.routeMatches(session) else {
-                            self.bufferDuration = session.ioBufferDuration
-                            return
-                        }
-                        self.stopForSessionChange("USB route or format changed; reconnect or retry", session: session)
-                        return
-                    }
                     if name == AVAudioSession.interruptionNotification,
                        interruption == AVAudioSession.InterruptionType.ended.rawValue { return }
                     self.stopForSessionChange("Audio interrupted or reset; retry connection", session: session)
@@ -150,38 +170,72 @@ final class AudioHost: ObservableObject {
         var stage = "Audio session"
         do {
             try session.setCategory(.playAndRecord, mode: .measurement, options: [])
+            if let usb = session.availableInputs?.first(where: { $0.portType == .usbAudio }) {
+                try? session.setPreferredInput(usb)
+            }
+            try? session.overrideOutputAudioPort(.none)
             try session.setPreferredSampleRate(48000)
             try session.setPreferredIOBufferDuration(Double(bufferFrames) / 48000.0)
             try session.setActive(true)
             stage = "USB routing"
             // Activating the session can precede the external route becoming available.
             // Request the USB input when necessary, then wait briefly for full duplex.
-            for attempt in 0..<15 {
+            for attempt in 0..<20 {
                 if hasUSBRoute(session) { break }
-                if attempt == 0 || attempt == 5 {
+                if attempt % 4 == 0 {
                     if !session.currentRoute.inputs.contains(where: { $0.portType == .usbAudio }),
                        let usb = session.availableInputs?.first(where: { $0.portType == .usbAudio }) {
-                        try session.setPreferredInput(usb)
+                        try? session.setPreferredInput(usb)
                     }
+                    try? session.overrideOutputAudioPort(.none)
                 }
                 try await Task.sleep(nanoseconds: 100_000_000)
                 guard token == startToken else { return }
             }
             guard hasUSBRoute(session) else {
-                throw HostError.failure("USB input and output are not both routed to the interface")
+                throw HostError.failure("USB audio interface not routed")
+            }
+            let maxIn = min(32, max(1, session.maximumInputNumberOfChannels))
+            let maxOut = min(32, max(1, session.maximumOutputNumberOfChannels))
+            var formatAdjusted = false
+            if session.inputNumberOfChannels < maxIn {
+                try? session.setPreferredInputNumberOfChannels(maxIn)
+                formatAdjusted = true
+            }
+            if session.outputNumberOfChannels < maxOut {
+                try? session.setPreferredOutputNumberOfChannels(maxOut)
+                formatAdjusted = true
+            }
+            try? session.setPreferredSampleRate(48000)
+            try? session.setPreferredIOBufferDuration(Double(bufferFrames) / 48000.0)
+            if formatAdjusted {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                guard token == startToken else { return }
+            }
+            guard hasUSBRoute(session) else {
+                throw HostError.failure("USB route lost while configuring channels")
             }
             sampleRate = session.sampleRate
             bufferDuration = session.ioBufferDuration
             routeName = session.currentRoute.inputs.map(\.portName).joined(separator: ", ")
+            guard sampleRate > 0 else {
+                throw HostError.failure("Invalid USB sample rate (\(sampleRate) Hz)")
+            }
             guard inputChannel < session.inputNumberOfChannels else {
-                throw HostError.failure("Selected input channel is not available on this interface")
+                throw HostError.failure("Selected input channel \(inputChannel + 1) is not available (\(session.inputNumberOfChannels) ch)")
             }
             activeRoute = routeSignature(session)
             activeInputChannels = session.inputNumberOfChannels
             activeOutputChannels = session.outputNumberOfChannels
             stage = "RemoteIO initialization"
             var status: Int32 = 0
-            guard let next = remote_audio_create(sampleRate, UInt32(inputChannel), &status) else {
+            guard let next = remote_audio_create(
+                sampleRate,
+                UInt32(activeInputChannels),
+                UInt32(activeOutputChannels),
+                UInt32(inputChannel),
+                &status
+            ) else {
                 throw HostError.failure("RemoteIO initialization failed (OSStatus \(status))")
             }
             audio = next

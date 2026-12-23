@@ -11,7 +11,7 @@ typedef struct RemoteAudioStats {
     float input_peak, output_peak, load_percent;
 } RemoteAudioStats;
 // Active AVAudioSession required. Channel index is zero-based.
-RemoteAudio* remote_audio_create(double rate, uint32_t input_channel, int32_t* error);
+RemoteAudio* remote_audio_create(double rate, uint32_t input_channels, uint32_t output_channels, uint32_t input_channel, int32_t* error);
 // Serialized control thread only. Replacement takes ownership on success of a fully
 // prepared engine; its lifetime is independent of the realtime callback.
 NamEngine* remote_audio_engine(RemoteAudio*);

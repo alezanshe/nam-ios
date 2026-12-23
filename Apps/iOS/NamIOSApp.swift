@@ -58,7 +58,7 @@ struct RigView: View {
     @State private var libraryError = ""
     @AppStorage("audio.autoStartUSB") private var autoStartUSB = true
     @State private var nextUSBProbe = Date.distantPast
-    @State private var initialUSBProbe = true
+    @State private var needsUSBProbe = true
     @State private var lastUSBInputs: Set<String>?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("audio.inputChannel") private var inputChannel = 0
@@ -205,11 +205,11 @@ struct RigView: View {
             lastUSBInputs = ids
             nextUSBProbe = .distantPast
         }
-        // One initial activation also covers USB routes hidden until activation.
+        // Probe on launch, foreground resume, or route change even if iOS hides USB until activation.
         // Subsequent retries require USB evidence and are rate limited.
-        guard initialUSBProbe || !ids.isEmpty || routed else { return }
+        guard needsUSBProbe || !ids.isEmpty || routed else { return }
         guard Date() >= nextUSBProbe else { return }
-        initialUSBProbe = false
+        needsUSBProbe = false
         nextUSBProbe = Date().addingTimeInterval(5)
         await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames)
         nextUSBProbe = Date().addingTimeInterval(5)
@@ -256,12 +256,12 @@ struct RigView: View {
                 .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !host.busy, lastUSBInputs?.isEmpty == false || !host.diagnostic.isEmpty {
+            if !host.busy {
                 Button(action: retryAudio) {
                     Image(systemName: "arrow.clockwise").frame(minWidth: 24)
                 }
                 .buttonStyle(RigButtonStyle())
-                .accessibilityLabel("Retry USB connection")
+                .accessibilityLabel("Connect USB audio")
             }
             Button {
                 host.setOutput(db: host.outputDb, muted: !host.muted)
@@ -924,8 +924,23 @@ struct RigView: View {
                 .font(.subheadline)
             Text("Connect your USB interface to play automatically. Models, IRs and scenes can be edited while playing.")
                 .font(.caption).foregroundStyle(RigColor.secondary)
+            HStack(spacing: 8) {
+                Button {
+                    if host.running {
+                        autoStartUSB = false
+                        host.stop()
+                    } else {
+                        retryAudio()
+                    }
+                } label: {
+                    Text(host.running ? "Disconnect USB" : (host.starting ? "Connecting…" : "Connect USB"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(RigButtonStyle(selected: !host.running))
+                .disabled(host.starting)
+            }
             Picker("USB input", selection: $inputChannel) {
-                ForEach(0..<2, id: \.self) { i in Text("Input \(i+1)").tag(i) }
+                ForEach(0..<max(2, Int(host.stats.input_channels)), id: \.self) { i in Text("Input \(i+1)").tag(i) }
             }
             .pickerStyle(.menu)
             .disabled(host.starting)
@@ -1131,6 +1146,27 @@ struct RigView: View {
             midi.stop()
             midiConnected = false
             host.stop()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active, !host.busy {
+                needsUSBProbe = true
+                nextUSBProbe = .distantPast
+                Task { await autoConnectUSB() }
+            }
+        }
+        .onChange(of: host.routeRevision) { _, _ in
+            if !host.busy {
+                needsUSBProbe = true
+                nextUSBProbe = .distantPast
+                Task { await autoConnectUSB() }
+            }
+        }
+        .onChange(of: autoStartUSB) { _, enabled in
+            if enabled, !host.busy {
+                needsUSBProbe = true
+                nextUSBProbe = .distantPast
+                Task { await autoConnectUSB() }
+            }
         }
         .onChange(of: inputChannel) { _, _ in reconfigureHardware() }
         .onChange(of: bufferFrames) { _, _ in reconfigureHardware() }
