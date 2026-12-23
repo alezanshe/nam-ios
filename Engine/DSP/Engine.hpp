@@ -2,8 +2,11 @@
 #include "NAMProcessor.hpp"
 #include "RealtimeControls.hpp"
 #include <vector>
+#include <atomic>
+#include <bit>
+#include <cstdint>
 namespace namios {
-// Topology and gate changes require stopped audio. configure() has one control writer.
+// Topology changes require an unpublished graph. Controls have one control writer.
 class Engine {
 public:
     void prepare(double rate,int frames) {
@@ -11,6 +14,8 @@ public:
         dry_.resize(frames);
         rampSamples_=std::max(1u,static_cast<unsigned>(rate*.005));
         gate_.prepare(static_cast<float>(rate),NoiseGate::Mode::Bypass);
+        gateWord_.store(packGate(NoiseGate::Mode::Bypass,-55.f),std::memory_order_relaxed);
+        appliedGate_=gateWord_.load(std::memory_order_relaxed);
         controls_.publish(desired_);
     }
     void load(unsigned index,const std::filesystem::path& path) {
@@ -57,10 +62,16 @@ public:
         return n;
     }
     void gate(NoiseGate::Mode mode,float threshold) {
-        gate_.prepare(static_cast<float>(rate_),mode,threshold);
+        gateWord_.store(packGate(mode,threshold),std::memory_order_release);
     }
     void process(float* data,std::size_t n) noexcept {
         controls_.read(active_);
+        const auto gateWord=gateWord_.load(std::memory_order_acquire);
+        if(gateWord!=appliedGate_){
+            gate_.prepare(static_cast<float>(rate_),static_cast<NoiseGate::Mode>(gateWord>>32),
+                          std::bit_cast<float>(static_cast<uint32_t>(gateWord)));
+            appliedGate_=gateWord;
+        }
         while(n && !dry_.empty()) {
             auto count=std::min(n,dry_.size());
             for(std::size_t i=0;i<count;++i)data[i]=gate_.process(data[i]);
@@ -87,7 +98,7 @@ public:
                 }
             }
             if(ir_)ir_->process(data,count);
-            for(std::size_t i=0;i<count;++i)data[i]=std::isfinite(data[i])?std::clamp(data[i],-1.f,1.f):0.f;
+            for(std::size_t i=0;i<count;++i)data[i]=std::isfinite(data[i])?data[i]:0.f;
             data+=count;n-=count;
         }
     }
@@ -110,6 +121,12 @@ private:
     double rate_=48000;
     int frames_=4096;
     unsigned rampSamples_=240;
+    static uint64_t packGate(NoiseGate::Mode mode,float threshold) noexcept {
+        return (static_cast<uint64_t>(mode)<<32)|std::bit_cast<uint32_t>(threshold);
+    }
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    std::atomic<uint64_t> gateWord_{0};
+    uint64_t appliedGate_=0;
     NoiseGate gate_;
     RealtimeControls controls_;
     RealtimeControls::Snapshot desired_{},active_{};
@@ -120,3 +137,4 @@ private:
     std::unique_ptr<NAMProcessor> ir_;
 };
 }
+
