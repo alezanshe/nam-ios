@@ -41,7 +41,7 @@ struct RigView: View {
         var title: String {
             switch self {
             case .gate: return "Noise gate"
-            case .model(let index): return "NAM \(index + 1)"
+            case .model(let index): return "Slot \(index + 1)"
             case .cabinet: return "Cabinet IR"
             }
         }
@@ -105,10 +105,11 @@ struct RigView: View {
     }
     @State private var gateMode = 2
     @State private var gateThreshold: Float = -55
-    private func swapSlots(_ a: Int, _ b: Int) {
-        guard !host.busy, settings.indices.contains(a), settings.indices.contains(b), a != b else { return }
-        host.swapSlots(a,b)
+    @discardableResult private func swapSlots(_ a: Int, _ b: Int) -> Bool {
+        guard !host.starting, settings.indices.contains(a), settings.indices.contains(b), a != b,
+              host.swapSlots(a,b) else { return false }
         settings.swapAt(a,b)
+        return true
     }
     private func captureScene() {
         for i in settings.indices { settings[i].asset = host.assetNames[i] }
@@ -134,16 +135,11 @@ struct RigView: View {
         guard index != sceneIndex, !host.starting else { return }
         captureScene()
         let next = preset.scenes[index]
-        if !host.running {
-            do {
-                try host.restoreAssets(next.slots.map(\.asset), irName: next.irAsset)
-                gateMode = next.gateMode; gateThreshold = next.gateThreshold
-                host.configureGate(mode: gateMode, threshold: gateThreshold)
-            } catch { presetStatus = error.localizedDescription; return }
-        } else if next.slots.map(\.asset) != host.assetNames || next.irAsset != host.irAssetName || next.gateMode != gateMode || next.gateThreshold != gateThreshold {
-            presetStatus = "Stop audio to change scene topology or gate"
-            return
-        }
+        do {
+            try host.restoreAssets(next.slots.map(\.asset), irName: next.irAsset,
+                                   values: next.slots, mode: next.gateMode, threshold: next.gateThreshold)
+            gateMode = next.gateMode; gateThreshold = next.gateThreshold
+        } catch { presetStatus = error.localizedDescription; return }
         sceneIndex = index
         preset.selectedScene = index
         settings = next.slots
@@ -162,12 +158,11 @@ struct RigView: View {
         do {
             let next = try PresetStore().load(id)
             let scene = next.scenes[next.selectedScene]
-            try host.restoreAssets(scene.slots.map(\.asset), irName: scene.irAsset)
+            try host.restoreAssets(scene.slots.map(\.asset), irName: scene.irAsset, values: scene.slots, mode: scene.gateMode, threshold: scene.gateThreshold)
             preset = next
             sceneIndex = preset.selectedScene
             settings = preset.scenes[sceneIndex].slots
             gateMode = scene.gateMode; gateThreshold = scene.gateThreshold
-            host.configureGate(mode: gateMode, threshold: gateThreshold)
             presetStatus = "Preset loaded"
             return true
         } catch { presetStatus = error.localizedDescription; return false }
@@ -208,16 +203,22 @@ struct RigView: View {
             attemptedUSB = host.busy
         }
         guard autoStartUSB, !ids.isEmpty, !attemptedUSB, !host.busy,
-              editor == nil, !importing, screen == .rig || screen == .live else { return }
+              editor == nil, !importing else { return }
         attemptedUSB = true
         await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames)
     }
 
-    private func toggleAudio() {
+    private func retryAudio() {
+        guard !host.busy else { return }
         if let ids = usbInputIDs(AVAudioSession.sharedInstance()) { lastUSBInputs = ids }
         attemptedUSB = true
-        if host.busy { host.stop() }
-        else { Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) } }
+        Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) }
+    }
+
+    private func reconfigureHardware() {
+        guard host.running else { return }
+        host.stop()
+        retryAudio()
     }
 
     private var transport: some View {
@@ -241,7 +242,7 @@ struct RigView: View {
                     Circle().fill(host.running ? RigColor.accent : (host.starting ? RigColor.amber : RigColor.secondary))
                         .frame(width: 6, height: 6)
                     Text(host.running ? (host.routeName.isEmpty ? "USB active" : host.routeName) :
-                         (host.starting ? "Starting…" : "Audio stopped"))
+                         (host.starting ? "Connecting…" : "USB inactive"))
                         .font(.caption)
                         .foregroundStyle(RigColor.secondary)
                         .lineLimit(1)
@@ -249,12 +250,13 @@ struct RigView: View {
                 .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: toggleAudio) {
-                Label(host.starting ? "Cancel" : (host.running ? "Pause" : "Resume"), systemImage: host.busy ? "pause.fill" : "play.fill")
-                    .labelStyle(.titleAndIcon)
+            if !host.busy, lastUSBInputs?.isEmpty == false || !host.diagnostic.isEmpty {
+                Button(action: retryAudio) {
+                    Image(systemName: "arrow.clockwise").frame(minWidth: 24)
+                }
+                .buttonStyle(RigButtonStyle())
+                .accessibilityLabel("Retry USB connection")
             }
-            .buttonStyle(RigButtonStyle(selected: true, tint: host.busy ? RigColor.amber : RigColor.accent))
-            .accessibilityLabel(host.busy ? "Pause USB audio" : "Resume USB audio")
             Button {
                 host.setOutput(db: host.outputDb, muted: !host.muted)
             } label: {
@@ -399,7 +401,7 @@ struct RigView: View {
                 } label: {
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("NAM \(index + 1) · " + (enabled ? "On" : "Bypass"))
+                            Text("Slot \(index + 1) · " + (file.lowercased().hasSuffix(".wav") ? "IR" : "NAM") + " · " + (enabled ? "On" : "Bypass"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
                             Text(name).font(.subheadline.weight(.semibold))
@@ -417,7 +419,7 @@ struct RigView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("NAM \(index + 1), " + name)
+                .accessibilityLabel("Slot \(index + 1), " + name)
                 .accessibilityValue(enabled ? "On" : "Bypassed")
                 .accessibilityHint(live ? "Toggles bypass" : "Edit capture and gain")
                 if !live {
@@ -427,7 +429,7 @@ struct RigView: View {
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(enabled ? "Bypass NAM \(index + 1)" : "Enable NAM \(index + 1)")
+                    .accessibilityLabel(enabled ? "Bypass slot \(index + 1)" : "Enable slot \(index + 1)")
                 }
             }
             .disabled(host.starting)
@@ -440,11 +442,11 @@ struct RigView: View {
         } else {
             Button { openEditor(.model(index)) } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: host.busy ? "lock" : "plus")
+                    Image(systemName: "plus")
                         .font(.subheadline.weight(.medium))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("NAM \(index + 1)").font(.caption2.weight(.medium))
-                        Text(host.busy ? "Empty" : "Add capture").font(.subheadline.weight(.medium))
+                        Text("Slot \(index + 1)").font(.caption2.weight(.medium))
+                        Text("Add NAM / IR").font(.subheadline.weight(.medium))
                     }
                 }
                 .foregroundStyle(RigColor.secondary)
@@ -458,24 +460,24 @@ struct RigView: View {
                     .strokeBorder(RigColor.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .allowsHitTesting(false)
             }
-            .disabled(host.busy)
-            .accessibilityLabel(host.busy ? "NAM \(index + 1), empty" : "Add capture to NAM \(index + 1)")
+            .disabled(host.starting)
+            .accessibilityLabel("Add NAM or IR to slot \(index + 1)")
         }
     }
 
     @ViewBuilder private func reorderableModel(_ index: Int) -> some View {
-        if host.busy {
+        if host.starting {
             modelCard(index)
         } else {
             // Validate the actual drop payload, not a stale source index or another app's text.
             modelCard(index)
                 .draggable("\(dragToken.uuidString):\(index)")
                 .dropDestination(for: String.self) { items, _ in
-                    guard !host.busy, items.count == 1, let item = items.first else { return false }
+                    guard !host.starting, items.count == 1, let item = items.first else { return false }
                     let fields = item.split(separator: ":")
                     guard fields.count == 2, fields[0] == dragToken.uuidString,
                           let source = Int(fields[1]), settings.indices.contains(source), source != index else { return false }
-                    swapSlots(source, index)
+                    guard swapSlots(source, index) else { return false }
                     dragToken = UUID()
                     return true
                 }
@@ -489,25 +491,13 @@ struct RigView: View {
 
     private var chain: some View {
         RigPanel {
-            RigSectionTitle(title: "Signal chain", detail: "\(host.assetNames.compactMap { $0 }.count)/4 NAM")
+            RigSectionTitle(title: "Signal chain", detail: "\(host.assetNames.compactMap { $0 }.count)/4")
             gateRow
             LazyVGrid(columns: modelColumns, spacing: 8) {
                 ForEach(0..<4, id: \.self) { i in reorderableModel(i) }
             }
             cabinetRow
-            if host.busy {
-                Label("Stop audio to change captures", systemImage: "lock")
-                    .font(.caption2)
-                    .foregroundStyle(RigColor.secondary)
-            }
         }
-    }
-
-    private func sceneLocked(_ i: Int) -> Bool {
-        guard host.running, i != sceneIndex else { return false }
-        let next = preset.scenes[i]
-        return next.slots.map(\.asset) != host.assetNames || next.irAsset != host.irAssetName ||
-            next.gateMode != gateMode || next.gateThreshold != gateThreshold
     }
 
     private func sceneGrid(live: Bool) -> some View {
@@ -523,9 +513,7 @@ struct RigView: View {
                                 .font((live ? Font.title2 : Font.caption2).monospacedDigit().weight(.semibold))
                                 .foregroundStyle(selected ? RigColor.background : RigColor.secondary)
                             Spacer(minLength: 0)
-                            if sceneLocked(i) {
-                                Image(systemName: "lock.fill").font(.caption2)
-                            } else if selected {
+                            if selected {
                                 Image(systemName: "checkmark").font(.caption2.weight(.bold))
                             }
                         }
@@ -545,7 +533,7 @@ struct RigView: View {
                 .disabled(host.starting)
                 .accessibilityLabel("Scene \(i+1), " + preset.scenes[i].name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint(sceneLocked(i) ? "Stop audio to change topology or gate" : "Select scene")
+                .accessibilityHint("Select scene")
             }
         }
     }
@@ -634,7 +622,13 @@ struct RigView: View {
     }
 
     private func refreshLibrary(_ target: Editor) {
-        do { libraryNames = try host.libraryAssets(ext: target.slot == nil ? "wav" : "nam") }
+        do {
+            let wav = try host.libraryAssets(ext: "wav")
+            let nam: [String] = target.slot == nil ? [] : (try host.libraryAssets(ext: "nam"))
+            libraryNames = (nam + wav).sorted {
+                (AudioHost.displayName($0) ?? $0).localizedStandardCompare(AudioHost.displayName($1) ?? $1) == .orderedAscending
+            }
+        }
         catch {
             libraryNames = []
             libraryError = error.localizedDescription
@@ -668,16 +662,16 @@ struct RigView: View {
             assetQuery.isEmpty || (AudioHost.displayName($0) ?? $0).localizedCaseInsensitiveContains(assetQuery)
         }
         return RigPanel {
-            RigSectionTitle(title: isModel ? "Capture library" : "IR library")
+            RigSectionTitle(title: isModel ? "NAM & IR library" : "IR library")
             if !libraryError.isEmpty {
                 Text(libraryError).font(.caption).foregroundStyle(RigColor.danger)
             }
             Button { importing = true } label: {
-                Label(isModel ? "Import .nam file" : "Import .wav file", systemImage: "plus")
+                Label(isModel ? "Import NAM or WAV" : "Import WAV", systemImage: "plus")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(RigButtonStyle(selected: true))
-            .disabled(host.busy)
+            .disabled(host.starting)
             if !libraryNames.isEmpty {
                 searchField("Search local files", text: $assetQuery)
             }
@@ -696,7 +690,7 @@ struct RigView: View {
                     } catch { libraryError = error.localizedDescription }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: isModel ? "waveform" : "speaker.wave.2")
+                        Image(systemName: name.lowercased().hasSuffix(".wav") ? "speaker.wave.2" : "waveform")
                             .foregroundStyle(RigColor.secondary)
                         Text(AudioHost.displayName(name) ?? name)
                             .font(.subheadline)
@@ -708,19 +702,20 @@ struct RigView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(host.busy)
+                .disabled(host.starting)
             }
             if current != nil {
                 Button(role: .destructive) {
-                    host.removeAsset(slot: target.slot)
-                    if let index = target.slot { settings[index] = SlotSettings() }
+                    if host.removeAsset(slot: target.slot) {
+                        if let index = target.slot { settings[index] = SlotSettings() }
+                    } else { libraryError = host.message }
                 } label: {
                     Label(isModel ? "Remove capture" : "Remove IR", systemImage: "trash")
                         .foregroundStyle(RigColor.danger)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(RigButtonStyle())
-                .disabled(host.busy)
+                .disabled(host.starting)
             }
         }
     }
@@ -752,7 +747,7 @@ struct RigView: View {
                 .font(.caption)
                 .foregroundStyle(RigColor.secondary)
         }
-        .disabled(host.busy)
+        .disabled(host.starting)
     }
 
     private func modelControls(_ index: Int) -> some View {
@@ -779,21 +774,19 @@ struct RigView: View {
                 .foregroundStyle(RigColor.secondary)
             HStack(spacing: 8) {
                 Button {
-                    swapSlots(index, index - 1)
-                    openEditor(.model(index - 1))
+                    if swapSlots(index, index - 1) { openEditor(.model(index - 1)) }
                 } label: {
                     Label("Earlier", systemImage: "arrow.left").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(RigButtonStyle())
-                .disabled(host.busy || index == 0)
+                .disabled(host.starting || index == 0)
                 Button {
-                    swapSlots(index, index + 1)
-                    openEditor(.model(index + 1))
+                    if swapSlots(index, index + 1) { openEditor(.model(index + 1)) }
                 } label: {
                     Label("Later", systemImage: "arrow.right").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(RigButtonStyle())
-                .disabled(host.busy || index == 3)
+                .disabled(host.starting || index == 3)
             }
         }
     }
@@ -812,11 +805,6 @@ struct RigView: View {
             .padding(14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if host.busy {
-                        Label("Stop audio to edit routing, gate or files.", systemImage: "lock")
-                            .font(.caption)
-                            .foregroundStyle(RigColor.amber)
-                    }
                     switch target {
                     case .gate:
                         gateControls
@@ -890,10 +878,6 @@ struct RigView: View {
             RigPanel {
                 RigSectionTitle(title: "Saved presets", detail: "\(savedPresets.count)")
                 searchField("Search presets", text: $presetQuery)
-                if host.busy {
-                    Label("Stop audio to load a preset", systemImage: "lock")
-                        .font(.caption).foregroundStyle(RigColor.amber)
-                }
                 if savedPresets.isEmpty {
                     Text("Save your current rig to start a preset library.")
                         .font(.caption).foregroundStyle(RigColor.secondary)
@@ -912,7 +896,7 @@ struct RigView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(host.busy)
+                    .disabled(host.starting)
                 }
             }
         }
@@ -923,19 +907,19 @@ struct RigView: View {
             RigSectionTitle(title: "Audio interface")
             Toggle("Auto-connect USB", isOn: $autoStartUSB)
                 .font(.subheadline)
-            Text("Connect your USB interface in Rig or Live to play automatically. Pause to edit the rig; Resume to try again.")
+            Text("Connect your USB interface to play automatically. Models, IRs and scenes can be edited while playing.")
                 .font(.caption).foregroundStyle(RigColor.secondary)
             Picker("USB input", selection: $inputChannel) {
                 ForEach(0..<2, id: \.self) { i in Text("Input \(i+1)").tag(i) }
             }
             .pickerStyle(.menu)
-            .disabled(host.busy)
+            .disabled(host.starting)
             Picker("Requested buffer", selection: $bufferFrames) {
                 ForEach([32,64,128,256,512], id: \.self) { value in Text("\(value) frames").tag(value) }
             }
             .pickerStyle(.menu)
-            .disabled(host.busy)
-            Text(host.busy ? "Stop audio to change the interface or buffer." : "Connect a USB interface with input and output. Use Resume if auto-connect is disabled or paused.")
+            .disabled(host.starting)
+            Text("Changing hardware input or buffer automatically reconnects the audio interface.")
                 .font(.caption)
                 .foregroundStyle(RigColor.secondary)
             if !host.diagnostic.isEmpty {
@@ -1133,6 +1117,8 @@ struct RigView: View {
             midiConnected = false
             host.stop()
         }
+        .onChange(of: inputChannel) { _, _ in reconfigureHardware() }
+        .onChange(of: bufferFrames) { _, _ in reconfigureHardware() }
         .onChange(of: gateMode) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
         .onChange(of: gateThreshold) { _, _ in host.configureGate(mode: gateMode, threshold: gateThreshold) }
         .onChange(of: settings) { _, new in host.configureScene(new) }
@@ -1141,4 +1127,5 @@ struct RigView: View {
         .sheet(item: $editor) { target in editorSheet(target) }
     }
 }
+
 
