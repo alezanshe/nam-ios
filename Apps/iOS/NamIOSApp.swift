@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import Combine
 import Foundation
 import UniformTypeIdentifiers
 
@@ -54,6 +56,9 @@ struct RigView: View {
     @State private var assetQuery = ""
     @State private var libraryNames: [String] = []
     @State private var libraryError = ""
+    @AppStorage("audio.autoStartUSB") private var autoStartUSB = true
+    @State private var attemptedUSB = false
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -184,7 +189,30 @@ struct RigView: View {
         Binding(get: { host.outputDb }, set: { host.setOutput(db: $0, muted: host.muted) })
     }
 
+    private func autoConnectUSB() async {
+        guard autoStartUSB, scenePhase == .active, !host.busy,
+              editor == nil, !importing, screen == .rig || screen == .live else { return }
+        let session = AVAudioSession.sharedInstance()
+        if attemptedUSB {
+            if session.availableInputs?.contains(where: { $0.portType == .usbAudio }) == false { attemptedUSB = false }
+            return
+        }
+        // The default playback category may not expose availableInputs.
+        do {
+            if session.category != .playAndRecord {
+                try session.setCategory(.playAndRecord, mode: .measurement, options: [])
+            }
+        }
+        catch { return }
+        let usb = session.availableInputs?.contains { $0.portType == .usbAudio } == true
+        guard usb else { attemptedUSB = false; return }
+        guard !attemptedUSB else { return }
+        attemptedUSB = true
+        await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames)
+    }
+
     private func toggleAudio() {
+        attemptedUSB = true
         if host.busy { host.stop() }
         else { Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) } }
     }
@@ -890,6 +918,10 @@ struct RigView: View {
     private var audioSettings: some View {
         RigPanel {
             RigSectionTitle(title: "Audio interface")
+            Toggle("Auto-connect USB", isOn: $autoStartUSB)
+                .font(.subheadline)
+            Text("Automatically starts once per connection in Rig or Live. Stop pauses audio for editing.")
+                .font(.caption).foregroundStyle(RigColor.secondary)
             Picker("USB input", selection: $inputChannel) {
                 ForEach(0..<2, id: \.self) { i in Text("Input \(i+1)").tag(i) }
             }
@@ -1071,6 +1103,12 @@ struct RigView: View {
             refreshPresets()
             if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"),
                let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
+        }
+        .task {
+            while !Task.isCancelled {
+                await autoConnectUSB()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
         .task(id: host.running) {
             while host.running && !Task.isCancelled {
