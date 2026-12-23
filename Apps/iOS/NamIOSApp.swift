@@ -11,6 +11,8 @@ struct NamIOSApp: App {
 struct RigView: View {
     @StateObject private var host = AudioHost()
     @State private var importing = false
+    private enum Screen: String, CaseIterable { case live = "Live", rig = "Rig", library = "Presets", setup = "Setup" }
+    @State private var screen: Screen = .live
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -216,9 +218,13 @@ struct RigView: View {
         Section("Scenes") {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
                 ForEach(0..<8, id: \.self) { i in
-                    Button(preset.scenes[i].name) { selectScene(i) }
+                    Button { selectScene(i) } label: {
+                        Text(preset.scenes[i].name).font(.caption.bold()).lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
                         .buttonStyle(.bordered)
-                        .tint(sceneIndex == i ? .accentColor : .secondary)
+                        .tint(sceneIndex == i ? Color.accentColor : Color.gray)
+                        .accessibilityAddTraits(sceneIndex == i ? .isSelected : [])
                 }
             }
         }
@@ -312,19 +318,105 @@ struct RigView: View {
         }
     }
 
+
+    private var liveSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label(host.running ? "USB ACTIVE" : (host.starting ? "STARTING" : "STOPPED"),
+                          systemImage: host.running ? "waveform" : "power")
+                        .font(.caption.bold())
+                        .foregroundStyle(host.running ? Color.green : Color.secondary)
+                    Spacer()
+                    Button(host.busy ? "Stop" : "Start") {
+                        if host.busy { host.stop() }
+                        else { Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) } }
+                    }.buttonStyle(.borderedProminent)
+                }
+                Text(preset.name).font(.largeTitle.bold()).lineLimit(2)
+                Text(preset.scenes[sceneIndex].name).font(.title3).foregroundStyle(.secondary)
+                Text(host.message).font(.caption)
+                if host.running {
+                    meter("In", peak: host.stats.input_peak)
+                    meter("Out", peak: host.stats.output_peak)
+                    Text("\(Int(host.sampleRate)) Hz · \(host.stats.frames) frames · DSP \(host.stats.load_percent, specifier: "%.0f")%")
+                        .font(.caption.monospacedDigit())
+                    if host.stats.deadline_misses > 0 || host.stats.render_errors > 0 {
+                        Label("Audio timing or render errors — see Setup", systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Button {
+                    host.setOutput(db: host.outputDb, muted: !host.muted)
+                } label: {
+                    Label(host.muted ? "Unmute" : "Mute output", systemImage: host.muted ? "speaker.slash.fill" : "speaker.wave.2")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(host.muted ? Color.orange : Color.gray)
+            }
+        }
+        Section("Signal chain") {
+            Label(["Soft gate", "Hard gate", "Gate bypass"][gateMode], systemImage: "waveform.path")
+                .font(.caption)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135))], spacing: 10) {
+                ForEach(0..<4, id: \.self) { i in
+                    Button {
+                        settings[i].enabled.toggle()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("NAM \(i+1)").font(.caption.bold())
+                                Spacer()
+                                Image(systemName: "power.circle.fill")
+                                    .foregroundStyle(settings[i].enabled && host.assetNames[i] != nil ? Color.green : Color.secondary)
+                            }
+                            Text(labels[i]).font(.subheadline.bold()).lineLimit(2)
+                            Text(host.assetNames[i] == nil ? "EMPTY" : (settings[i].enabled ? "ACTIVE" : "BYPASSED"))
+                                .font(.caption2.monospaced())
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+                        .padding(10)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    }.buttonStyle(.plain)
+                        .disabled(host.assetNames[i] == nil || host.starting)
+                        .accessibilityLabel("NAM \(i+1), \(labels[i])")
+                        .accessibilityValue(settings[i].enabled ? "Enabled" : "Bypassed")
+                }
+            }
+            Label(irLabel, systemImage: "speaker.wave.2").font(.caption)
+        }
+        Section("Master") {
+            Slider(value: Binding(get: { host.outputDb }, set: { host.setOutput(db: $0, muted: host.muted) }), in: -60...0, step: 1)
+                .accessibilityLabel("Master output")
+            Text("\(host.outputDb, specifier: "%.0f") dB").monospacedDigit()
+            if !presetStatus.isEmpty { Text(presetStatus).font(.caption).foregroundStyle(.orange) }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                audioSection
-                midiSection
-                scenesSection
-                sceneEditingSection
-                presetsSection
-                gateSection
-                chainSection
-                irSection
+                Picker("Screen", selection: $screen) {
+                    ForEach(Screen.allCases, id: \.self) { page in Text(page.rawValue).tag(page) }
+                }.pickerStyle(.segmented)
+                switch screen {
+                case .live:
+                    liveSection
+                    scenesSection
+                case .rig:
+                    gateSection
+                    chainSection
+                    irSection
+                    sceneEditingSection
+                case .library:
+                    presetsSection
+                case .setup:
+                    audioSection
+                    midiSection
+                }
             }
             .navigationTitle("NAM iOS")
+            .navigationBarTitleDisplayMode(.inline)
+            .preferredColorScheme(.dark)
             .onAppear {
                 refreshPresets()
                 if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"), let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
