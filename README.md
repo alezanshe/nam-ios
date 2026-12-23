@@ -13,6 +13,10 @@ USB input 1 or 2 → Soft/Hard/Bypass noise gate → four serial NAM slots → o
 - Local JSON presets and offline assets. No cloud dependency.
 - Adjustable requested buffer, actual I/O sample rate and callback frames, peak meters, render errors and deadline-miss counters.
 
+## Interface
+
+Rig opens directly into the compact signal chain; tap a block to edit it, use its power control to bypass, or drag captures to reorder while stopped. Live provides performance-oriented scene pads and bypass controls. Presets and Setup keep file management and hardware/MIDI configuration separate. The native launch storyboard and original app icon are bundled by XcodeGen.
+
 ## Build and tests
 
 ```sh
@@ -25,8 +29,15 @@ cmake --build build-nam --parallel 2
 ctest --test-dir build-nam --output-on-failure
 ```
 
-Integration requires CMake 3.24+, a C++23 compiler and network access to the pinned NAM Core. GitHub Actions also generates and builds an unsigned iPhoneOS app on macOS, with a downloadable artifact. Signing and installation require an Apple development team.
+Integration requires CMake 3.24+, a C++23 compiler and network access to the pinned NAM Core. GitHub Actions also generates and builds an unsigned iPhoneOS app on macOS, with downloadable `unsigned-ios-app` and `unsigned-ios-ipa` artifacts. To package a locally built app:
+
+```sh
+bash Scripts/package-ipa.sh build-app/Build/Products/Release-iphoneos/NamIOS.app ~/Desktop/NamIOS.ipa
+```
+
+The IPA is unsigned and must be signed for installation. The packager checks that the compiled launch storyboard is present. See [UI acceptance checks](Documentation/UI-acceptance.md) for physical-device layout testing.
 
 ## Status
 
 Release candidate preparation, not a released or hardware-qualified product. USB operation, round-trip latency and four simultaneous Full A2 captures must be measured on an actual iPhone/Volt 176. Fixed-rate neural models use a preallocated, band-limited streaming rate adapter when the hardware rate differs (integer rates 8–192 kHz, ratio up to 4:1). Matching-rate models stay on the native fast path. Conversion adds algorithmic latency; mismatched-rate CPU and audible quality still need device tests. IRs are mono; NAM Core handles supported IR rate conversion. See [RC acceptance](Documentation/RC-acceptance.md) and [device test procedure](Documentation/Device-test.md).
+

@@ -28,3 +28,11 @@ jobs:
         with:
           name: unsigned-ios-app
           path: build-app/Build/Products/Release-iphoneos/NamIOS.app
+
+      - name: Package native-resolution IPA
+        run: bash Scripts/package-ipa.sh build-app/Build/Products/Release-iphoneos/NamIOS.app NamIOS.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ios-ipa
+          path: NamIOS.ipa
+          if-no-files-found: error
