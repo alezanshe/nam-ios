@@ -60,15 +60,32 @@ final class AudioHost: ObservableObject {
         settings = values
     }
 
+    private var activeRoute: [String] = []
+    private func routeSignature(_ session: AVAudioSession) -> [String] {
+        session.currentRoute.inputs.map { "in:" + $0.uid } +
+        session.currentRoute.outputs.map { "out:" + $0.uid }
+    }
+
     private func observeSession() {
         guard observers.isEmpty else { return }
         let token = startToken
         for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                let interruption = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
                 Task { @MainActor in
                     guard let self, self.running, self.startToken == token else { return }
+                    let session = AVAudioSession.sharedInstance()
+                    if name == AVAudioSession.routeChangeNotification {
+                        guard self.routeSignature(session) != self.activeRoute ||
+                            abs(session.sampleRate - self.sampleRate) > 0.01 ||
+                            abs(session.ioBufferDuration - self.bufferDuration) > 0.000001 else { return }
+                    }
+                    if name == AVAudioSession.interruptionNotification,
+                       interruption == AVAudioSession.InterruptionType.ended.rawValue { return }
                     self.stop()
-                    self.message = "Audio route or session changed; restart manually"
+                    self.message = name == AVAudioSession.routeChangeNotification
+                        ? "USB route or format changed; restart audio"
+                        : "Audio interrupted or reset; restart audio"
                 }
             })
         }
@@ -124,6 +141,7 @@ final class AudioHost: ObservableObject {
             guard nam_engine_gate(engine, Int32(gateMode), gateThreshold) == 0 else { throw HostError.failure("Gate configuration failed") }
             rateConversionLatencyMs = 1000 * nam_engine_latency_samples(engine) / sampleRate
             remote_audio_set_output(next, outputDb, muted ? 1 : 0)
+            activeRoute = routeSignature(session)
             observeSession()
             let result = remote_audio_start(next)
             guard result == 0 else { throw HostError.failure("Audio start failed (OSStatus \(result))") }
@@ -144,6 +162,7 @@ final class AudioHost: ObservableObject {
         audio = nil
         running = false
         routeName = ""
+        activeRoute = []
         stats = RemoteAudioStats()
         sampleRate = 0; bufferDuration = 0; rateConversionLatencyMs = 0
         try? AVAudioSession.sharedInstance().setActive(false)
