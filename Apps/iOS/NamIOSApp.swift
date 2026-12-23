@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import Combine
 import Foundation
 import UniformTypeIdentifiers
 
@@ -54,6 +56,10 @@ struct RigView: View {
     @State private var assetQuery = ""
     @State private var libraryNames: [String] = []
     @State private var libraryError = ""
+    @AppStorage("audio.autoStartUSB") private var autoStartUSB = true
+    @State private var attemptedUSB = false
+    @State private var lastUSBInputs: Set<String>?
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("audio.inputChannel") private var inputChannel = 0
     @AppStorage("audio.bufferFrames") private var bufferFrames = 128
     @AppStorage("midi.pcChannel") private var pcChannel = -1
@@ -184,7 +190,32 @@ struct RigView: View {
         Binding(get: { host.outputDb }, set: { host.setOutput(db: $0, muted: host.muted) })
     }
 
+    private func usbInputIDs(_ session: AVAudioSession) -> Set<String>? {
+        session.availableInputs.map { Set($0.filter { $0.portType == .usbAudio }.map(\.uid)) }
+    }
+
+    private func autoConnectUSB() async {
+        guard scenePhase == .active else { return }
+        let session = AVAudioSession.sharedInstance()
+        // Discover the connection even while editing or playing, without activating audio.
+        if autoStartUSB && !host.busy && session.category != .playAndRecord {
+            do { try session.setCategory(.playAndRecord, mode: .measurement, options: []) }
+            catch { return }
+        }
+        guard let ids = usbInputIDs(session) else { return }
+        if ids != lastUSBInputs {
+            lastUSBInputs = ids
+            attemptedUSB = host.busy
+        }
+        guard autoStartUSB, !ids.isEmpty, !attemptedUSB, !host.busy,
+              editor == nil, !importing, screen == .rig || screen == .live else { return }
+        attemptedUSB = true
+        await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames)
+    }
+
     private func toggleAudio() {
+        if let ids = usbInputIDs(AVAudioSession.sharedInstance()) { lastUSBInputs = ids }
+        attemptedUSB = true
         if host.busy { host.stop() }
         else { Task { await host.start(inputChannel: inputChannel, bufferFrames: bufferFrames) } }
     }
@@ -219,11 +250,11 @@ struct RigView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: toggleAudio) {
-                Label(host.busy ? "Stop" : "Start", systemImage: host.busy ? "stop.fill" : "play.fill")
+                Label(host.starting ? "Cancel" : (host.running ? "Pause" : "Resume"), systemImage: host.busy ? "pause.fill" : "play.fill")
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(RigButtonStyle(selected: true, tint: host.busy ? RigColor.amber : RigColor.accent))
-            .accessibilityLabel(host.busy ? "Stop USB audio" : "Start USB audio")
+            .accessibilityLabel(host.busy ? "Pause USB audio" : "Resume USB audio")
             Button {
                 host.setOutput(db: host.outputDb, muted: !host.muted)
             } label: {
@@ -890,6 +921,10 @@ struct RigView: View {
     private var audioSettings: some View {
         RigPanel {
             RigSectionTitle(title: "Audio interface")
+            Toggle("Auto-connect USB", isOn: $autoStartUSB)
+                .font(.subheadline)
+            Text("Connect your USB interface in Rig or Live to play automatically. Pause to edit the rig; Resume to try again.")
+                .font(.caption).foregroundStyle(RigColor.secondary)
             Picker("USB input", selection: $inputChannel) {
                 ForEach(0..<2, id: \.self) { i in Text("Input \(i+1)").tag(i) }
             }
@@ -900,9 +935,16 @@ struct RigView: View {
             }
             .pickerStyle(.menu)
             .disabled(host.busy)
-            Text(host.busy ? "Stop audio to change the interface or buffer." : "Connect a USB interface with both input and output, then press Start.")
+            Text(host.busy ? "Stop audio to change the interface or buffer." : "Connect a USB interface with input and output. Use Resume if auto-connect is disabled or paused.")
                 .font(.caption)
                 .foregroundStyle(RigColor.secondary)
+            if !host.diagnostic.isEmpty {
+                Divider().overlay(RigColor.border)
+                Text("Last audio diagnostic").font(.subheadline.weight(.semibold))
+                Text(host.diagnostic)
+                    .foregroundStyle(RigColor.secondary)
+                    .textSelection(.enabled)
+            }
             if host.running {
                 Divider().overlay(RigColor.border)
                 Text(host.routeName).font(.subheadline.weight(.semibold))
@@ -1072,6 +1114,12 @@ struct RigView: View {
             if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"),
                let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
         }
+        .task {
+            while !Task.isCancelled {
+                await autoConnectUSB()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
         .task(id: host.running) {
             while host.running && !Task.isCancelled {
                 host.pollStats()
@@ -1092,3 +1140,4 @@ struct RigView: View {
         .sheet(item: $editor) { target in editorSheet(target) }
     }
 }
+
