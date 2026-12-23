@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Foundation
 import Combine
 
@@ -22,7 +23,7 @@ final class AudioHost: ObservableObject {
         guard let audio, running else { return }
         let session = AVAudioSession.sharedInstance()
         guard routeMatches(session) else {
-            stopForSessionChange("USB route or format changed; resume audio", session: session)
+            stopForSessionChange("USB route or format changed; reconnect or retry", session: session)
             return
         }
         bufferDuration = session.ioBufferDuration
@@ -121,12 +122,12 @@ final class AudioHost: ObservableObject {
                             self.bufferDuration = session.ioBufferDuration
                             return
                         }
-                        self.stopForSessionChange("USB route or format changed; resume audio", session: session)
+                        self.stopForSessionChange("USB route or format changed; reconnect or retry", session: session)
                         return
                     }
                     if name == AVAudioSession.interruptionNotification,
                        interruption == AVAudioSession.InterruptionType.ended.rawValue { return }
-                    self.stopForSessionChange("Audio interrupted or reset; resume audio", session: session)
+                    self.stopForSessionChange("Audio interrupted or reset; retry connection", session: session)
                 }
             })
         }
@@ -242,30 +243,92 @@ final class AudioHost: ObservableObject {
     private var gateMode = 2
     private var gateThreshold: Float = -55
     func configureGate(mode: Int, threshold: Float) {
-        guard !busy, (0...2).contains(mode), threshold.isFinite else { return }
+        guard !starting, (0...2).contains(mode), threshold.isFinite else { return }
+        if let audio, let engine = remote_audio_engine(audio) {
+            guard nam_engine_gate(engine, Int32(mode), threshold) == 0 else { message = "Gate update failed"; return }
+        }
         gateMode = mode; gateThreshold = threshold
     }
-    func swapSlots(_ a: Int, _ b: Int) {
-        guard !busy, settings.indices.contains(a), settings.indices.contains(b) else { return }
-        let first = models[a], second = models[b]
-        models[a] = second; models[b] = first
-        assetNames.swapAt(a,b); settings.swapAt(a,b)
+
+    // Prepare everything on the control thread. Only publish a complete graph;
+    // failed parsing, rate adaptation or IR loading leaves the old graph untouched.
+    private func applyRig(_ next: [Int: URL], ir nextIR: URL?, values: [SlotSettings],
+                          mode: Int, threshold: Float) throws {
+        guard !starting, values.count == 4, (0...2).contains(mode), threshold.isFinite,
+              values.allSatisfy({ $0.inputDb.isFinite && $0.outputDb.isFinite }) else {
+            throw HostError.failure("Rig is not ready to edit")
+        }
+        if next != models || nextIR != ir {
+            let rate = sampleRate > 0 ? sampleRate : 48000
+            guard let candidate = nam_engine_create(rate, 4096) else { throw HostError.failure("Cannot allocate rig") }
+            var committed = false
+            defer { if !committed { nam_engine_destroy(candidate) } }
+            for slot in 0..<4 {
+                if let url = next[slot] {
+                    guard url.path.withCString({ nam_engine_load(candidate, UInt32(slot), $0) }) == 0 else {
+                        throw HostError.failure("Slot \(slot + 1), \(Self.displayName(url.lastPathComponent) ?? url.lastPathComponent): " + String(cString: nam_engine_last_error(candidate)))
+                    }
+                }
+            }
+            if let nextIR {
+                guard nextIR.path.withCString({ nam_engine_load_ir(candidate, $0) }) == 0 else {
+                    throw HostError.failure("IR: " + String(cString: nam_engine_last_error(candidate)))
+                }
+            }
+            let enabled = values.map { Int32($0.enabled ? 1 : 0) }
+            let input = values.map { $0.inputDb }
+            let output = values.map { $0.outputDb }
+            guard nam_engine_configure_scene(candidate, enabled, input, output) == 0,
+                  nam_engine_gate(candidate, Int32(mode), threshold) == 0 else {
+                throw HostError.failure("Rig parameters rejected")
+            }
+            if let audio, running {
+                let latency = 1000 * nam_engine_latency_samples(candidate) / rate
+                guard remote_audio_replace_engine(audio, candidate) == 0 else {
+                    throw HostError.failure("Cannot queue audio graph")
+                }
+                committed = true
+                rateConversionLatencyMs = latency
+            }
+        } else {
+            configureScene(values)
+            configureGate(mode: mode, threshold: threshold)
+        }
+        models = next; ir = nextIR
+        settings = values; gateMode = mode; gateThreshold = threshold
+        assetNames = (0..<4).map { next[$0]?.lastPathComponent }
+        irAssetName = nextIR?.lastPathComponent
+        message = running ? "USB audio active" : "Rig updated"
     }
-    func restoreAssets(_ names: [String?], irName: String?) throws {
-        guard !busy, names.count == 4 else { throw HostError.failure("Stop audio before restoring assets") }
+
+    @discardableResult func swapSlots(_ a: Int, _ b: Int) -> Bool {
+        guard !starting, settings.indices.contains(a), settings.indices.contains(b) else { return false }
+        var next = models
+        next[a] = models[b]; next[b] = models[a]
+        var values = settings; values.swapAt(a,b)
+        do {
+            try applyRig(next, ir: ir, values: values, mode: gateMode, threshold: gateThreshold)
+            return true
+        } catch { message = error.localizedDescription; return false }
+    }
+
+    func restoreAssets(_ names: [String?], irName: String?, values: [SlotSettings]? = nil,
+                       mode: Int? = nil, threshold: Float? = nil) throws {
+        guard !starting, names.count == 4 else { throw HostError.failure("Rig is not ready to edit") }
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        func resolve(_ name: String, ext: String) throws -> URL {
-            guard name == (name as NSString).lastPathComponent, URL(fileURLWithPath: name).pathExtension.lowercased() == ext else { throw HostError.failure("Invalid asset name") }
+        func resolve(_ name: String, extensions: [String]) throws -> URL {
+            guard name == (name as NSString).lastPathComponent,
+                  extensions.contains(URL(fileURLWithPath: name).pathExtension.lowercased()) else { throw HostError.failure("Invalid asset name") }
             let url = dir.appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: url.path) else { throw HostError.failure("Missing asset: " + name) }
+            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true else { throw HostError.failure("Invalid asset: " + name) }
             return url
         }
         var next: [Int: URL] = [:]
-        for (i, name) in names.enumerated() { if let name { next[i] = try resolve(name, ext: "nam") } }
-        let nextIR = try irName.map { try resolve($0, ext: "wav") }
-        models = next; ir = nextIR; assetNames = names; irAssetName = irName
+        for (i, name) in names.enumerated() { if let name { next[i] = try resolve(name, extensions: ["nam", "wav"]) } }
+        let nextIR = try irName.map { try resolve($0, extensions: ["wav"]) }
+        try applyRig(next, ir: nextIR, values: values ?? settings, mode: mode ?? gateMode, threshold: threshold ?? gateThreshold)
     }
-
 
     func libraryAssets(ext: String) throws -> [String] {
         guard ["nam", "wav"].contains(ext) else { return [] }
@@ -281,9 +344,10 @@ final class AudioHost: ObservableObject {
     }
 
     func selectLibraryAsset(_ name: String, slot: Int?) throws {
-        guard !busy else { throw HostError.failure("Stop audio before selecting assets") }
-        let ext = slot == nil ? "wav" : "nam"
-        guard try libraryAssets(ext: ext).contains(name) else { throw HostError.failure("Asset is not in the local library") }
+        guard !starting else { throw HostError.failure("Audio is starting") }
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        guard (slot == nil ? ext == "wav" : ["nam", "wav"].contains(ext)),
+              try libraryAssets(ext: ext).contains(name) else { throw HostError.failure("Asset is not in the local library") }
         var names = assetNames
         var nextIR = irAssetName
         if let slot {
@@ -294,33 +358,75 @@ final class AudioHost: ObservableObject {
         message = "Selected " + (Self.displayName(name) ?? name)
     }
 
+    // Keep WAV IRs in the mono signal path. Stereo imports are averaged offline,
+    // preserving the source sample rate and writing 24-bit PCM.
+    private func copyIR(_ source: URL, to dest: URL) throws {
+        let file = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = file.processingFormat
+        guard file.length > 0, file.length <= 65536, format.sampleRate > 0,
+              (1...2).contains(format.channelCount) else {
+            throw HostError.failure("IR must be a mono or stereo WAV of 1–65536 samples per channel")
+        }
+        if format.channelCount == 1 { try FileManager.default.copyItem(at: source, to: dest); return }
+        guard let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)),
+              let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
+              let output = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameCapacity) else {
+            throw HostError.failure("Cannot allocate IR conversion")
+        }
+        try file.read(into: input)
+        guard input.frameLength > 0, let channels = input.floatChannelData, let out = output.floatChannelData else {
+            throw HostError.failure("Cannot decode WAV")
+        }
+        output.frameLength = input.frameLength
+        for i in 0..<Int(input.frameLength) { out[0][i] = 0.5 * (channels[0][i] + channels[1][i]) }
+        let writer = try AVAudioFile(forWriting: dest, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        try writer.write(from: output)
+    }
+
     func importFile(_ url: URL, slot: Int?) {
-        guard !busy else { message = "Stop audio before importing"; return }
+        guard !starting else { message = "Audio is starting"; return }
         let ext = url.pathExtension.lowercased()
-        guard (slot != nil && ext == "nam") || (slot == nil && ext == "wav") else {
-            message = "Unsupported file"; return
+        guard (slot == nil ? ext == "wav" : ["nam", "wav"].contains(ext)) else {
+            message = "Choose a .nam capture or .wav impulse response"; return
         }
         if let slot, !(0..<4).contains(slot) { return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
+        var created: URL?
         do {
             let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let original = String(url.deletingPathExtension().lastPathComponent.prefix(40))
             let dest = dir.appendingPathComponent(UUID().uuidString + "--" + original).appendingPathExtension(ext)
-            try FileManager.default.copyItem(at: url, to: dest)
-            if let slot { models[slot] = dest; assetNames[slot] = dest.lastPathComponent } else { ir = dest; irAssetName = dest.lastPathComponent }
+            created = dest
+            if ext == "wav" { try copyIR(url, to: dest) }
+            else { try FileManager.default.copyItem(at: url, to: dest) }
+            var next = models
+            var nextIR = ir
+            if let slot { next[slot] = dest } else { nextIR = dest }
+            try applyRig(next, ir: nextIR, values: settings, mode: gateMode, threshold: gateThreshold)
             message = "Imported " + url.lastPathComponent
-        } catch { message = error.localizedDescription }
+        } catch {
+            if let created { try? FileManager.default.removeItem(at: created) }
+            message = error.localizedDescription
+        }
     }
 
-    func removeAsset(slot: Int?) {
-        guard !busy else { return }
+    @discardableResult func removeAsset(slot: Int?) -> Bool {
+        guard !starting else { return false }
+        var next = models, values = settings
+        var nextIR = ir
         if let slot {
-            guard settings.indices.contains(slot) else { return }
-            models[slot] = nil; assetNames[slot] = nil
-        } else { ir = nil; irAssetName = nil }
-        // Keep the copied file: other saved scenes and presets may reference it.
-        message = "Asset removed from current scene"
+            guard settings.indices.contains(slot) else { return false }
+            next[slot] = nil; values[slot] = SlotSettings()
+        } else { nextIR = nil }
+        do {
+            try applyRig(next, ir: nextIR, values: values, mode: gateMode, threshold: gateThreshold)
+            message = "Asset removed from current scene"
+            return true
+        } catch { message = error.localizedDescription; return false }
     }
 
     private enum HostError: LocalizedError {
@@ -328,4 +434,5 @@ final class AudioHost: ObservableObject {
         var errorDescription: String? { if case let .failure(s) = self { return s }; return nil }
     }
 }
+
 
