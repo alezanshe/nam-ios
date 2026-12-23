@@ -180,6 +180,34 @@ final class AudioHost: ObservableObject {
         models = next; ir = nextIR; assetNames = names; irAssetName = irName
     }
 
+
+    func libraryAssets(ext: String) throws -> [String] {
+        guard ["nam", "wav"].contains(ext) else { return [] }
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            .filter { url in
+                guard url.pathExtension.lowercased() == ext,
+                      let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+                return info.isRegularFile == true && info.isSymbolicLink != true
+            }
+            .map(\.lastPathComponent)
+            .sorted { (Self.displayName($0) ?? $0).localizedStandardCompare(Self.displayName($1) ?? $1) == .orderedAscending }
+    }
+
+    func selectLibraryAsset(_ name: String, slot: Int?) throws {
+        guard !busy else { throw HostError.failure("Stop audio before selecting assets") }
+        let ext = slot == nil ? "wav" : "nam"
+        guard try libraryAssets(ext: ext).contains(name) else { throw HostError.failure("Asset is not in the local library") }
+        var names = assetNames
+        var nextIR = irAssetName
+        if let slot {
+            guard names.indices.contains(slot) else { throw HostError.failure("Invalid slot") }
+            names[slot] = name
+        } else { nextIR = name }
+        try restoreAssets(names, irName: nextIR)
+        message = "Selected " + (Self.displayName(name) ?? name)
+    }
+
     func importFile(_ url: URL, slot: Int?) {
         guard !busy else { message = "Stop audio before importing"; return }
         let ext = url.pathExtension.lowercased()
