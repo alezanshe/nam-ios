@@ -32,6 +32,7 @@ final class AudioHost: ObservableObject {
         return name
     }
     @Published private(set) var message = "Stopped"
+    @Published private(set) var rateConversionLatencyMs: Double = 0
     @Published private(set) var sampleRate: Double = 0
     @Published private(set) var bufferDuration: Double = 0
     private var audio: OpaquePointer?
@@ -121,6 +122,7 @@ final class AudioHost: ObservableObject {
                 guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { throw HostError.failure("Slot configuration failed") }
             }
             guard nam_engine_gate(engine, Int32(gateMode), gateThreshold) == 0 else { throw HostError.failure("Gate configuration failed") }
+            rateConversionLatencyMs = 1000 * nam_engine_latency_samples(engine) / sampleRate
             remote_audio_set_output(next, outputDb, muted ? 1 : 0)
             observeSession()
             let result = remote_audio_start(next)
@@ -143,7 +145,7 @@ final class AudioHost: ObservableObject {
         running = false
         routeName = ""
         stats = RemoteAudioStats()
-        sampleRate = 0; bufferDuration = 0
+        sampleRate = 0; bufferDuration = 0; rateConversionLatencyMs = 0
         try? AVAudioSession.sharedInstance().setActive(false)
         message = "Stopped"
     }

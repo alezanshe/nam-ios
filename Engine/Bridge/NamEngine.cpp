@@ -14,6 +14,7 @@ NamEngine* nam_engine_create(double rate,int maxFrames) {
     try { auto p=std::make_unique<NamEngine>(); p->engine.prepare(rate,maxFrames); return p.release(); } catch(...) {return nullptr;}
 }
 const char* nam_engine_last_error(NamEngine* e) {return e?e->error.data():"Engine unavailable";}
+double nam_engine_latency_samples(NamEngine* e) {return e?e->engine.latencySamples():0.;}
 void nam_engine_destroy(NamEngine* e) {delete e;}
 int nam_engine_load(NamEngine* e,unsigned slot,const char* path) {
     if(!e||!path) return -1;

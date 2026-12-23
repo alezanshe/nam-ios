@@ -12,7 +12,7 @@
 
 - Use four known Full A2 mono NAM files at the negotiated hardware sample rate. Record SHA-256 and model architecture/settings for each. Start with one, then two, three and four; repeat with a mono WAV IR.
 - Copy current scene to the other seven, edit per-slot gains/bypass, select via screen and MIDI PC/learn. Topology changes require stopped audio. Confirm no clicks, mismatched labels or changes to the other scenes when locally reordering a slot.
-- Confirm preset names/asset labels survive restart and missing/incompatible files fail without audio activation.
+- Confirm preset names/asset labels survive restart and missing/unsupported files fail without audio activation. Test a 44.1 kHz NAM on 48 kHz USB (and vice versa); compare sustained tone, attacks and latency with native-rate use.
 - Check soft gate sustain and hard gate closure with clean and high-gain models.
 - Measure round-trip latency using a calibrated loopback or external interface and recorded transient/correlation, not speaker/microphone estimates.
 

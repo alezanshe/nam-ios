@@ -11,3 +11,7 @@ add_executable(realtime_tests Tests/DSP/RealtimeControlsTests.cpp)
 target_include_directories(realtime_tests PRIVATE Engine/DSP)
 target_link_libraries(realtime_tests PRIVATE Threads::Threads)
 add_test(NAME realtime_tests COMMAND realtime_tests)
+
+add_executable(rate_tests Tests/DSP/RateAdapterTests.cpp)
+target_include_directories(rate_tests PRIVATE Engine/DSP)
+add_test(NAME rate_tests COMMAND rate_tests)
