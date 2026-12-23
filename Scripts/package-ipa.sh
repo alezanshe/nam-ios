@@ -16,6 +16,12 @@ if [[ "$launch" != "LaunchScreen" || ! -d "$app/LaunchScreen.storyboardc" ]]; th
     exit 1
 fi
 
+# Check the actual built bundle, not just the XcodeGen specification.
+if ! /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$app/Info.plist" 2>/dev/null | grep -Eq '^[[:space:]]*audio[[:space:]]*$'; then
+    echo "Missing background audio mode: regenerate the Xcode project and rebuild." >&2
+    exit 1
+fi
+
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/Payload" "$(dirname "$output")"

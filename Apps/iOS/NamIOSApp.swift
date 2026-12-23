@@ -1120,8 +1120,9 @@ struct RigView: View {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
-        .task(id: host.running) {
-            while host.running && !Task.isCancelled {
+        .task(id: host.running && scenePhase == .active) {
+            // Stop UI-only metering in the background, not the RemoteIO engine.
+            while host.running && scenePhase == .active && !Task.isCancelled {
                 host.pollStats()
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }

@@ -11,6 +11,7 @@ USB input 1 or 2 → Soft/Hard/Bypass noise gate → four serial NAM slots → o
 - Eight editable scenes per preset; copy a scene to keep the topology identical for live switching.
 - MIDI Program Change (0–7), CC learn, expression and selectable PC channel.
 - Local JSON presets and offline assets. No cloud dependency.
+- Background USB audio while the rig is running, including screen lock; explicit Pause or a genuine route change/interruption stops audio. Background operation is not intended to restart a paused rig.
 - Adjustable requested buffer, actual I/O sample rate and callback frames, peak meters, render errors and deadline-miss counters.
 
 ## Interface
@@ -35,7 +36,7 @@ Integration requires CMake 3.24+, a C++23 compiler and network access to the pin
 bash Scripts/package-ipa.sh build-app/Build/Products/Release-iphoneos/NamIOS.app ~/Desktop/NamIOS.ipa
 ```
 
-The IPA is unsigned and must be signed for installation. The packager checks that the compiled launch storyboard is present. See [UI acceptance checks](Documentation/UI-acceptance.md) for physical-device layout testing.
+The IPA is unsigned and must be signed for installation. The packager checks the compiled launch storyboard and the background audio mode. To validate background audio on hardware, start an active rig with the USB interface connected, return to the Home Screen, lock the device for at least one minute while playing, unlock and check continuity and callback counters. Verify that Pause and disconnect still stop audio. Force-quitting the app or system audio interruptions can stop playback. See [UI acceptance checks](Documentation/UI-acceptance.md) for physical-device layout testing.
 
 ## Status
 
