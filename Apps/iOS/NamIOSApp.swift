@@ -157,6 +157,10 @@ struct RigView: View {
             if host.running {
                 Text(host.routeName)
                 Text("\(Int(host.sampleRate)) Hz · \(host.bufferDuration * 1000, specifier: "%.2f") ms I/O buffer")
+                if host.rateConversionLatencyMs > 0 {
+                    Text("Rate conversion: +\(host.rateConversionLatencyMs, specifier: "%.2f") ms estimated DSP delay")
+                        .font(.caption)
+                }
                 Text("\(host.stats.input_channels) in / \(host.stats.output_channels) out · \(host.stats.frames) callback frames")
                     .font(.caption)
                 meter("In", peak: host.stats.input_peak)

@@ -68,6 +68,23 @@ int main(int argc,char** argv) {
                 for(float x:audio)check(std::isfinite(x),"Four A2 chain non-finite");
             }
         }
+        // Full A2 is trained at 48 kHz; run at 44.1 kHz and compare
+        // arbitrary host block partitions with a separate identical instance.
+        {
+            namios::NAMProcessor a(argv[3],44100,64), b(argv[3],44100,256);
+            check(a.latencySamples()>0,"Expected A2 rate adapter");
+            std::vector<float> one(4096),two;
+            for(size_t i=0;i<one.size();++i)one[i]=.08f*std::sin(i*.042f);
+            two=one;
+            a.process(one.data(),one.size());
+            for(size_t p=0;p<two.size();) {
+                const auto n=std::min<size_t>(17+p%199,two.size()-p);
+                b.process(two.data()+p,n);p+=n;
+            }
+            for(size_t i=0;i<one.size();++i)
+                check(std::isfinite(one[i])&&std::abs(one[i]-two[i])<=.0002f*(1.f+std::abs(one[i])),
+                      "Resampled A2 partition mismatch");
+        }
         const auto model=fs::current_path()/"test_linear.nam";
         const auto ir=fs::current_path()/"test_cab.wav";
         {

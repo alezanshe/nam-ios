@@ -16,7 +16,8 @@ public:
     void load(unsigned index,const std::filesystem::path& path) {
         if(index>=4) throw std::out_of_range("Slot");
         auto next=std::make_unique<NAMProcessor>(path,rate_,frames_);
-        models_[index]=std::move(next);
+        DelayLine delay(static_cast<std::size_t>(std::llround(next->latencySamples())));
+        models_[index]=std::move(next); delays_[index]=std::move(delay);
         ramps_[index]=Ramps{};
         desired_[index].enabled=true;
         controls_.publish(desired_);
@@ -27,7 +28,7 @@ public:
     void clearIR() noexcept { ir_.reset(); }
     void clear(unsigned index) {
         if(index>=4) throw std::out_of_range("Slot");
-        models_[index].reset(); desired_[index]={}; controls_.publish(desired_);
+        models_[index].reset(); delays_[index]=DelayLine{}; desired_[index]={}; controls_.publish(desired_);
     }
     void configure(unsigned index,bool enabled,float inDb,float outDb) {
         if(index>=4 || !std::isfinite(inDb) || !std::isfinite(outDb)) throw std::invalid_argument("Slot parameters");
@@ -47,7 +48,13 @@ public:
     void swapSlots(unsigned a,unsigned b) {
         if(a>=4 || b>=4) throw std::out_of_range("Slot");
         std::swap(models_[a],models_[b]); std::swap(desired_[a],desired_[b]);
-        std::swap(ramps_[a],ramps_[b]); controls_.publish(desired_);
+        std::swap(ramps_[a],ramps_[b]); std::swap(delays_[a],delays_[b]); controls_.publish(desired_);
+    }
+    double latencySamples() const noexcept {
+        double n=0;
+        for(const auto& model:models_)if(model)n+=model->latencySamples();
+        if(ir_)n+=ir_->latencySamples();
+        return n;
     }
     void gate(NoiseGate::Mode mode,float threshold) {
         gate_.prepare(static_cast<float>(rate_),mode,threshold);
@@ -65,10 +72,12 @@ public:
                 r.mix.target(c.enabled?1.f:0.f,rampSamples_);
                 if (!c.enabled && r.bypassed) {
                     r.in.reset(c.input); r.out.reset(c.output);
+                    if(!delays_[s].empty())for(std::size_t i=0;i<count;++i)data[i]=delays_[s].next(data[i]);
                     continue;
                 }
                 r.bypassed = false;
-                std::copy_n(data,count,dry_.data());
+                if(delays_[s].empty())std::copy_n(data,count,dry_.data());
+                else for(std::size_t i=0;i<count;++i)dry_[i]=delays_[s].next(data[i]);
                 for(std::size_t i=0;i<count;++i)data[i]*=r.in.next();
                 models_[s]->process(data,count);
                 for(std::size_t i=0;i<count;++i){
@@ -83,6 +92,20 @@ public:
         }
     }
 private:
+    // Retain the nearest integer adapter delay through bypass so switching
+    // doesn't jump the signal timeline. Fractions are not compensated.
+    struct DelayLine {
+        std::vector<float> memory;
+        std::size_t pos=0;
+        DelayLine()=default;
+        explicit DelayLine(std::size_t n):memory(n){}
+        bool empty() const noexcept{return memory.empty();}
+        float next(float x) noexcept {
+            const float y=memory[pos]; memory[pos]=x;
+            if(++pos==memory.size())pos=0;
+            return y;
+        }
+    };
     struct Ramps { GainRamp in,out,mix; bool bypassed=false; };
     double rate_=48000;
     int frames_=4096;
@@ -91,6 +114,7 @@ private:
     RealtimeControls controls_;
     RealtimeControls::Snapshot desired_{},active_{};
     std::array<Ramps,4> ramps_{};
+    std::array<DelayLine,4> delays_{};
     std::vector<float> dry_;
     std::array<std::unique_ptr<NAMProcessor>,4> models_;
     std::unique_ptr<NAMProcessor> ir_;

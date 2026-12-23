@@ -7,6 +7,8 @@ typedef struct NamEngine NamEngine;
 NamEngine* nam_engine_create(double rate,int maxFrames);
 // Valid until the next load/clear or destroy; control thread only.
 const char* nam_engine_last_error(NamEngine* engine);
+// Additional algorithmic latency from rate conversion, in host samples. Control thread only.
+double nam_engine_latency_samples(NamEngine* engine);
 void nam_engine_destroy(NamEngine* engine);
 int nam_engine_load(NamEngine* engine,unsigned slot,const char* path);
 int nam_engine_load_ir(NamEngine* engine,const char* path);
