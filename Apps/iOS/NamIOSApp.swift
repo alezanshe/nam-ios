@@ -392,77 +392,86 @@ struct RigView: View {
 
     @ViewBuilder private func modelCard(_ index: Int, live: Bool = false) -> some View {
         if let file = host.assetNames[index] {
-            let enabled = settings[index].enabled
-            let name = assetTitle(file, fallback: file)
-            HStack(spacing: 0) {
-                Button {
-                    if live { settings[index].enabled.toggle() }
-                    else { openEditor(.model(index)) }
-                } label: {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Slot \(index + 1) · " + (file.lowercased().hasSuffix(".wav") ? "IR" : "NAM") + " · " + (enabled ? "On" : "Bypass"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
-                            Text(name).font(.subheadline.weight(.semibold))
-                                .lineLimit(2).truncationMode(.middle)
-                        }
-                        Spacer(minLength: 0)
-                        if live {
-                            Image(systemName: "power")
-                                .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, live ? 10 : 0)
-                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Slot \(index + 1), " + name)
-                .accessibilityValue(enabled ? "On" : "Bypassed")
-                .accessibilityHint(live ? "Toggles bypass" : "Edit capture and gain")
-                if !live {
-                    Button { settings[index].enabled.toggle() } label: {
-                        Image(systemName: "power")
-                            .foregroundStyle(enabled ? RigColor.accent : RigColor.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(enabled ? "Bypass slot \(index + 1)" : "Enable slot \(index + 1)")
-                }
-            }
-            .disabled(host.starting)
-            .background(RigColor.control, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(enabled ? RigColor.accent.opacity(0.65) : RigColor.border)
-                    .allowsHitTesting(false)
-            }
+            occupiedModelCard(index, file: file, live: live)
         } else {
-            Button { openEditor(.model(index)) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.medium))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Slot \(index + 1)").font(.caption2.weight(.medium))
-                        Text("Add NAM / IR").font(.subheadline.weight(.medium))
+            emptyModelCard(index)
+        }
+    }
+
+    private func occupiedModelCard(_ index: Int, file: String, live: Bool) -> some View {
+        let enabled = settings[index].enabled
+        let name = assetTitle(file, fallback: file)
+        let kind = file.lowercased().hasSuffix(".wav") ? "IR" : "NAM"
+        let state = enabled ? "On" : "Bypass"
+        let title = "Slot \(index + 1) · \(kind) · \(state)"
+        let tint = enabled ? RigColor.accent : RigColor.secondary
+        return HStack(spacing: 0) {
+            Button {
+                if live { settings[index].enabled.toggle() }
+                else { openEditor(.model(index)) }
+            } label: {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.caption2.weight(.semibold))
+                            .foregroundStyle(tint)
+                        Text(name).font(.subheadline.weight(.semibold))
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                    if live {
+                        Image(systemName: "power").foregroundStyle(tint)
                     }
                 }
-                .foregroundStyle(RigColor.secondary)
-                .padding(.horizontal, 10)
+                .padding(.leading, 10)
+                .padding(.trailing, live ? 10 : 0)
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(RigColor.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .allowsHitTesting(false)
+            .accessibilityLabel("Slot \(index + 1), " + name)
+            .accessibilityValue(state)
+            .accessibilityHint(live ? "Toggles bypass" : "Edit capture and gain")
+            if !live {
+                Button { settings[index].enabled.toggle() } label: {
+                    Image(systemName: "power")
+                        .foregroundStyle(tint)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(enabled ? "Bypass slot \(index + 1)" : "Enable slot \(index + 1)")
             }
-            .disabled(host.starting)
-            .accessibilityLabel("Add NAM or IR to slot \(index + 1)")
         }
+        .disabled(host.starting)
+        .background(RigColor.control, in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(enabled ? RigColor.accent.opacity(0.65) : RigColor.border)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func emptyModelCard(_ index: Int) -> some View {
+        Button { openEditor(.model(index)) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Slot \(index + 1)").font(.caption2.weight(.medium))
+                    Text("Add NAM / IR").font(.subheadline.weight(.medium))
+                }
+            }
+            .foregroundStyle(RigColor.secondary)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(RigColor.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .allowsHitTesting(false)
+        }
+        .disabled(host.starting)
+        .accessibilityLabel("Add NAM or IR to slot \(index + 1)")
     }
 
     @ViewBuilder private func reorderableModel(_ index: Int) -> some View {
