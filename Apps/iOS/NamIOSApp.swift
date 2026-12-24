@@ -248,6 +248,7 @@ struct RigView: View {
                 HStack(spacing: 5) {
                     Circle().fill(host.running ? RigColor.accent : (host.starting ? RigColor.amber : RigColor.secondary))
                         .frame(width: 6, height: 6)
+                        .shadow(color: host.running ? RigColor.glow : (host.starting ? RigColor.amber.opacity(0.6) : .clear), radius: 4)
                     Text(host.running ? (host.routeName.isEmpty ? "USB active" : host.routeName) :
                          (host.starting ? "Connecting…" : "USB inactive"))
                         .font(.caption)
@@ -449,12 +450,17 @@ struct RigView: View {
             }
         }
         .disabled(host.starting)
-        .background(RigColor.control, in: RoundedRectangle(cornerRadius: 9))
+        .background(
+            LinearGradient(colors: [RigColor.controlTop, RigColor.controlBottom],
+                           startPoint: .top, endPoint: .bottom),
+            in: RoundedRectangle(cornerRadius: 9)
+        )
         .overlay {
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(enabled ? RigColor.accent.opacity(0.65) : RigColor.border)
+                .strokeBorder(enabled ? RigColor.accent.opacity(0.75) : RigColor.border)
                 .allowsHitTesting(false)
         }
+        .shadow(color: enabled ? RigColor.glow.opacity(0.55) : .clear, radius: 6)
     }
 
     private func emptyModelCard(_ index: Int) -> some View {
@@ -1130,7 +1136,18 @@ struct RigView: View {
             Divider().overlay(RigColor.border)
             navigation
         }
-        .background(RigColor.background.ignoresSafeArea())
+        .background(
+            ZStack {
+                RigColor.background
+                RadialGradient(
+                    colors: [Color.white.opacity(0.06), Color.clear],
+                    center: .top,
+                    startRadius: 20,
+                    endRadius: 420
+                )
+            }
+            .ignoresSafeArea()
+        )
         .foregroundStyle(RigColor.ink)
         .tint(RigColor.accent)
         .preferredColorScheme(.dark)

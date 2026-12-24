@@ -1,17 +1,23 @@
 import SwiftUI
 import Foundation
 
-// A small, consistent instrument-panel palette. No reliance on OS list/tab styles.
+// Machined black & brushed-gray hardware palette with crisp white LED illumination.
 enum RigColor {
-    static let background = Color(red: 0.045, green: 0.052, blue: 0.064)
-    static let panel = Color(red: 0.086, green: 0.098, blue: 0.115)
-    static let control = Color(red: 0.125, green: 0.144, blue: 0.164)
-    static let border = Color(red: 0.19, green: 0.214, blue: 0.238)
-    static let ink = Color(red: 0.94, green: 0.95, blue: 0.96)
-    static let secondary = Color(red: 0.64, green: 0.68, blue: 0.73)
-    static let accent = Color(red: 0.33, green: 0.82, blue: 0.75)
+    static let background = Color(red: 0.035, green: 0.039, blue: 0.047)
+    static let panel = Color(red: 0.075, green: 0.082, blue: 0.094)
+    static let panelTop = Color(red: 0.105, green: 0.114, blue: 0.130)
+    static let panelBottom = Color(red: 0.058, green: 0.064, blue: 0.075)
+    static let control = Color(red: 0.115, green: 0.125, blue: 0.142)
+    static let controlTop = Color(red: 0.155, green: 0.168, blue: 0.190)
+    static let controlBottom = Color(red: 0.092, green: 0.100, blue: 0.115)
+    static let border = Color(red: 0.21, green: 0.23, blue: 0.26)
+    static let highlight = Color.white.opacity(0.11)
+    static let ink = Color(red: 0.96, green: 0.97, blue: 0.98)
+    static let secondary = Color(red: 0.58, green: 0.62, blue: 0.68)
+    static let accent = Color(red: 0.95, green: 0.97, blue: 1.0)
+    static let glow = Color.white.opacity(0.32)
     static let amber = Color(red: 1.0, green: 0.72, blue: 0.34)
-    static let danger = Color(red: 1.0, green: 0.40, blue: 0.38)
+    static let danger = Color(red: 1.0, green: 0.34, blue: 0.34)
 }
 
 struct RigPanel<Content: View>: View {
@@ -27,10 +33,20 @@ struct RigPanel<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(inset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RigColor.panel, in: RoundedRectangle(cornerRadius: 12))
+            .background(
+                LinearGradient(colors: [RigColor.panelTop, RigColor.panelBottom],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: RoundedRectangle(cornerRadius: 13)
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(RigColor.border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 13)
+                    .strokeBorder(
+                        LinearGradient(colors: [RigColor.highlight, RigColor.border.opacity(0.55)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
             }
+            .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 4)
     }
 }
 
@@ -40,7 +56,9 @@ struct RigSectionTitle: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).font(.subheadline.weight(.semibold))
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .tracking(0.3)
             Spacer(minLength: 4)
             if let detail {
                 Text(detail)
@@ -63,11 +81,21 @@ struct RigButtonStyle: ButtonStyle {
             .foregroundStyle(selected ? RigColor.background : RigColor.ink)
             .padding(.horizontal, 10)
             .frame(minHeight: 44)
-            .background(selected ? tint : RigColor.control, in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? tint : RigColor.border, lineWidth: 1)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 9).fill(tint)
+                } else {
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(LinearGradient(colors: [RigColor.controlTop, RigColor.controlBottom],
+                                             startPoint: .top, endPoint: .bottom))
+                }
             }
+            .overlay {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(selected ? tint : RigColor.border.opacity(0.85), lineWidth: 1)
+            }
+            .shadow(color: selected ? tint.opacity(0.28) : Color.black.opacity(0.3),
+                    radius: selected ? 8 : 3, x: 0, y: selected ? 0 : 2)
             .opacity(enabled ? (configuration.isPressed ? 0.74 : 1) : 0.43)
             .contentShape(Rectangle())
     }
@@ -85,7 +113,7 @@ struct RigMeter: View {
 
     private func segmentColor(_ index: Int) -> Color {
         let threshold = -60 + Float(index + 1) * 3
-        guard running, db >= threshold else { return RigColor.control }
+        guard running, db >= threshold else { return RigColor.controlBottom }
         if index >= 19 { return RigColor.danger }
         if index >= 16 { return RigColor.amber }
         return RigColor.accent
@@ -94,17 +122,24 @@ struct RigMeter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Text(label).font(.caption2.weight(.semibold))
+                Text(label).font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(RigColor.secondary)
                 Spacer(minLength: 0)
                 Text(running ? String(format: "%.0f dB", db) : "— dB")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(db >= 0 ? RigColor.danger : RigColor.secondary)
+                    .foregroundStyle(db >= 0 ? RigColor.danger : RigColor.ink)
             }
             HStack(spacing: 2) {
                 ForEach(0..<20, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 1.5).fill(segmentColor(i)).frame(height: 7)
+                    let lit = running && db >= (-60 + Float(i + 1) * 3)
+                    let color = segmentColor(i)
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(color)
+                        .frame(height: 7)
+                        .shadow(color: lit ? color.opacity(0.55) : .clear, radius: 3)
                 }
             }
+            .padding(3)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label + " level")
@@ -127,24 +162,48 @@ struct GainDial: View {
     }
     var body: some View {
         VStack(spacing: 6) {
-            Text(name).font(.caption.weight(.medium)).foregroundStyle(RigColor.secondary)
+            Text(name)
+                .font(.caption2.weight(.semibold))
+                .tracking(0.5)
+                .foregroundStyle(RigColor.secondary)
             ZStack {
                 Circle().trim(from: 0, to: 0.75)
-                    .stroke(RigColor.border, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(Color.black.opacity(0.65), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                     .rotationEffect(.degrees(135))
                 Circle().trim(from: 0, to: 0.75 * fraction)
                     .stroke(RigColor.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(135))
+                    .shadow(color: RigColor.glow, radius: 4)
                 Circle()
-                    .fill(LinearGradient(colors: [RigColor.control, RigColor.background],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay { Circle().strokeBorder(RigColor.border, lineWidth: 1) }
+                    .fill(
+                        AngularGradient(
+                            colors: [
+                                Color(red: 0.14, green: 0.15, blue: 0.17),
+                                Color(red: 0.27, green: 0.29, blue: 0.33),
+                                Color(red: 0.11, green: 0.12, blue: 0.14),
+                                Color(red: 0.25, green: 0.27, blue: 0.31),
+                                Color(red: 0.14, green: 0.15, blue: 0.17)
+                            ],
+                            center: .center
+                        )
+                    )
+                    .overlay {
+                        Circle().strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.28), Color.black.opacity(0.65)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1
+                        )
+                    }
+                    .shadow(color: Color.black.opacity(0.55), radius: 4, x: 0, y: 2)
                     .padding(7)
-                Capsule().fill(RigColor.ink).frame(width: 2, height: 10)
-                    .offset(y: -15)
+                Capsule()
+                    .fill(RigColor.accent)
+                    .frame(width: 2.5, height: 11)
+                    .shadow(color: RigColor.glow, radius: 3)
+                    .offset(y: -14)
                     .rotationEffect(.degrees(-135 + 270 * fraction))
             }
-            .frame(width: 58, height: 58)
+            .frame(width: 60, height: 60)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 2)
                 .onChanged { gesture in
@@ -157,6 +216,7 @@ struct GainDial: View {
             .onTapGesture(count: 2) { value = min(range.upperBound, max(range.lowerBound, 0)) }
             Text("\(value, specifier: "%+.1f") dB")
                 .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(RigColor.ink)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
