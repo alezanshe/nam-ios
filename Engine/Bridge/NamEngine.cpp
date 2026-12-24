@@ -32,12 +32,24 @@ int nam_engine_configure(NamEngine* e,unsigned slot,int enabled,float inDb,float
     if(!e)return -1;
     try {e->engine.configure(slot,enabled!=0,inDb,outDb);return 0;}catch(...){return -1;}
 }
+int nam_engine_configure_eq(NamEngine* e,unsigned slot,float bassDb,float midDb,float trebleDb) {
+    if(!e)return -1;
+    try {e->engine.configureEq(slot,bassDb,midDb,trebleDb);return 0;}catch(...){return -1;}
+}
 int nam_engine_configure_scene(NamEngine* e,const int* enabled,const float* inDb,const float* outDb) {
     if(!e||!enabled||!inDb||!outDb)return -1;
     try {
         std::array<bool,4> flags; std::array<float,4> in,out;
         for(unsigned i=0;i<4;++i){flags[i]=enabled[i]!=0;in[i]=inDb[i];out[i]=outDb[i];}
         e->engine.configureScene(flags,in,out);return 0;
+    } catch(...) {return -1;}
+}
+int nam_engine_configure_scene_eq(NamEngine* e,const float* bassDb,const float* midDb,const float* trebleDb) {
+    if(!e||!bassDb||!midDb||!trebleDb)return -1;
+    try {
+        std::array<float,4> bass,mid,treble;
+        for(unsigned i=0;i<4;++i){bass[i]=bassDb[i];mid[i]=midDb[i];treble[i]=trebleDb[i];}
+        e->engine.configureSceneEq(bass,mid,treble);return 0;
     } catch(...) {return -1;}
 }
 int nam_engine_swap(NamEngine* e,unsigned a,unsigned b) {

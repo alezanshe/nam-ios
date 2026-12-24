@@ -4,7 +4,32 @@ struct SlotSettings: Codable, Equatable {
     var asset: String?
     var enabled = true
     var inputDb: Float = 0
+    var bassDb: Float = 0
+    var middleDb: Float = 0
+    var trebleDb: Float = 0
     var outputDb: Float = 0
+
+    init(asset: String? = nil, enabled: Bool = true, inputDb: Float = 0,
+         bassDb: Float = 0, middleDb: Float = 0, trebleDb: Float = 0, outputDb: Float = 0) {
+        self.asset = asset
+        self.enabled = enabled
+        self.inputDb = inputDb
+        self.bassDb = bassDb
+        self.middleDb = middleDb
+        self.trebleDb = trebleDb
+        self.outputDb = outputDb
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        asset = try c.decodeIfPresent(String.self, forKey: .asset)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        inputDb = try c.decodeIfPresent(Float.self, forKey: .inputDb) ?? 0
+        bassDb = try c.decodeIfPresent(Float.self, forKey: .bassDb) ?? 0
+        middleDb = try c.decodeIfPresent(Float.self, forKey: .middleDb) ?? 0
+        trebleDb = try c.decodeIfPresent(Float.self, forKey: .trebleDb) ?? 0
+        outputDb = try c.decodeIfPresent(Float.self, forKey: .outputDb) ?? 0
+    }
 }
 struct RigScene: Codable, Equatable {
     var name: String
@@ -26,7 +51,8 @@ struct RigPreset: Codable, Identifiable {
                   scene.slots.count == 4 && (0...2).contains(scene.gateMode) &&
                   (-80...(-20)).contains(scene.gateThreshold) && scene.slots.allSatisfy {
                       (-24...12).contains($0.inputDb) && (-24...12).contains($0.outputDb) &&
-                      Self.safeAsset($0.asset)
+                      (-12...12).contains($0.bassDb) && (-12...12).contains($0.middleDb) &&
+                      (-12...12).contains($0.trebleDb) && Self.safeAsset($0.asset)
                   } && Self.safeAsset(scene.irAsset)
               }) else { throw PresetError.invalid }
     }

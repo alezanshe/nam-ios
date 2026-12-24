@@ -78,20 +78,34 @@ final class AudioHost: ObservableObject {
     private var settings = Array(repeating: SlotSettings(), count: 4)
 
     func configureSlot(_ slot: Int, settings value: SlotSettings) {
-        guard settings.indices.contains(slot), value.inputDb.isFinite, value.outputDb.isFinite else { return }
+        guard settings.indices.contains(slot),
+              value.inputDb.isFinite, value.outputDb.isFinite,
+              value.bassDb.isFinite, value.middleDb.isFinite, value.trebleDb.isFinite else { return }
         if let audio, let engine = remote_audio_engine(audio) {
-            guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { message = "Slot update failed"; return }
+            guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0,
+                  nam_engine_configure_eq(engine, UInt32(slot), value.bassDb, value.middleDb, value.trebleDb) == 0 else {
+                message = "Slot update failed"; return
+            }
         }
         settings[slot] = value
     }
 
     func configureScene(_ values: [SlotSettings]) {
-        guard values.count == 4, values.allSatisfy({ $0.inputDb.isFinite && $0.outputDb.isFinite }) else { return }
+        guard values.count == 4, values.allSatisfy({
+            $0.inputDb.isFinite && $0.outputDb.isFinite &&
+            $0.bassDb.isFinite && $0.middleDb.isFinite && $0.trebleDb.isFinite
+        }) else { return }
         if let audio, let engine = remote_audio_engine(audio) {
             let enabled = values.map { Int32($0.enabled ? 1 : 0) }
             let input = values.map { $0.inputDb }
             let output = values.map { $0.outputDb }
-            guard nam_engine_configure_scene(engine, enabled, input, output) == 0 else { message = "Scene update failed"; return }
+            let bass = values.map { $0.bassDb }
+            let middle = values.map { $0.middleDb }
+            let treble = values.map { $0.trebleDb }
+            guard nam_engine_configure_scene(engine, enabled, input, output) == 0,
+                  nam_engine_configure_scene_eq(engine, bass, middle, treble) == 0 else {
+                message = "Scene update failed"; return
+            }
         }
         settings = values
     }
@@ -252,7 +266,10 @@ final class AudioHost: ObservableObject {
                 }
             }
             for (slot, value) in settings.enumerated() {
-                guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0 else { throw HostError.failure("Slot configuration failed") }
+                guard nam_engine_configure(engine, UInt32(slot), value.enabled ? 1 : 0, value.inputDb, value.outputDb) == 0,
+                      nam_engine_configure_eq(engine, UInt32(slot), value.bassDb, value.middleDb, value.trebleDb) == 0 else {
+                    throw HostError.failure("Slot configuration failed")
+                }
             }
             guard nam_engine_gate(engine, Int32(gateMode), gateThreshold) == 0 else { throw HostError.failure("Gate configuration failed") }
             rateConversionLatencyMs = 1000 * nam_engine_latency_samples(engine) / sampleRate
@@ -309,7 +326,10 @@ final class AudioHost: ObservableObject {
     private func applyRig(_ next: [Int: URL], ir nextIR: URL?, values: [SlotSettings],
                           mode: Int, threshold: Float) throws {
         guard !starting, values.count == 4, (0...2).contains(mode), threshold.isFinite,
-              values.allSatisfy({ $0.inputDb.isFinite && $0.outputDb.isFinite }) else {
+              values.allSatisfy({
+                  $0.inputDb.isFinite && $0.outputDb.isFinite &&
+                  $0.bassDb.isFinite && $0.middleDb.isFinite && $0.trebleDb.isFinite
+              }) else {
             throw HostError.failure("Rig is not ready to edit")
         }
         if next != models || nextIR != ir {
@@ -332,7 +352,11 @@ final class AudioHost: ObservableObject {
             let enabled = values.map { Int32($0.enabled ? 1 : 0) }
             let input = values.map { $0.inputDb }
             let output = values.map { $0.outputDb }
+            let bass = values.map { $0.bassDb }
+            let middle = values.map { $0.middleDb }
+            let treble = values.map { $0.trebleDb }
             guard nam_engine_configure_scene(candidate, enabled, input, output) == 0,
+                  nam_engine_configure_scene_eq(candidate, bass, middle, treble) == 0,
                   nam_engine_gate(candidate, Int32(mode), threshold) == 0 else {
                 throw HostError.failure("Rig parameters rejected")
             }

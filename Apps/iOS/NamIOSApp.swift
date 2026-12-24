@@ -771,17 +771,27 @@ struct RigView: View {
             Toggle("Enabled", isOn: $settings[index].enabled)
                 .font(.subheadline)
                 .disabled(host.starting || host.assetNames[index] == nil)
-            HStack(spacing: 12) {
-                GainDial(name: "Input", value: $settings[index].inputDb, range: -24...12)
-                GainDial(name: "Output", value: $settings[index].outputDb, range: -24...12)
-                Button {
-                    settings[index].inputDb = 0
-                    settings[index].outputDb = 0
-                } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(minWidth: 24)
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    GainDial(name: "Input", value: $settings[index].inputDb, range: -24...12)
+                    GainDial(name: "Output", value: $settings[index].outputDb, range: -24...12)
+                    Button {
+                        settings[index].inputDb = 0
+                        settings[index].bassDb = 0
+                        settings[index].middleDb = 0
+                        settings[index].trebleDb = 0
+                        settings[index].outputDb = 0
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise").frame(minWidth: 24)
+                    }
+                    .buttonStyle(RigButtonStyle())
+                    .accessibilityLabel("Reset input, EQ and output")
                 }
-                .buttonStyle(RigButtonStyle())
-                .accessibilityLabel("Reset input and output gain")
+                HStack(spacing: 12) {
+                    GainDial(name: "Bass", value: $settings[index].bassDb, range: -12...12)
+                    GainDial(name: "Middle", value: $settings[index].middleDb, range: -12...12)
+                    GainDial(name: "Treble", value: $settings[index].trebleDb, range: -12...12)
+                }
             }
             .disabled(host.starting || host.assetNames[index] == nil)
             Text("Drag to adjust · Double-tap to reset")
