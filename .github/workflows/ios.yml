@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test Swift MIDI and preset state
         run: |
           swiftc Apps/iOS/MIDIMessage.swift Apps/iOS/RigPreset.swift Tests/Swift/StateTests.swift -o /tmp/nam-state-tests
@@ -24,14 +24,14 @@ jobs:
       - run: cmake --build build-ios --config Release --target namcore --parallel 2
       - run: xcodegen generate
       - run: xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO -derivedDataPath build-app build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-ios-app
           path: build-app/Build/Products/Release-iphoneos/NamIOS.app
 
       - name: Package native-resolution IPA
         run: bash Scripts/package-ipa.sh build-app/Build/Products/Release-iphoneos/NamIOS.app NamIOS.ipa
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-ios-ipa
           path: NamIOS.ipa
@@ -42,7 +42,7 @@ jobs:
           cmake --build build-ios --config Release --target namcore --parallel 2 -- -sdk iphonesimulator
           xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -derivedDataPath build-sim build
           bash Scripts/capture-screenshots.sh build-sim/Build/Products/Release-iphonesimulator/NamIOS.app screenshots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-screenshots
           path: screenshots/*.png
