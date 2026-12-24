@@ -40,7 +40,7 @@ jobs:
       - name: Build simulator app and capture UI screenshots
         run: |
           cmake --build build-ios --config Release --target namcore --parallel 2 -- -sdk iphonesimulator
-          xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -derivedDataPath build-sim build
+          xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO -derivedDataPath build-sim build
           bash Scripts/capture-screenshots.sh build-sim/Build/Products/Release-iphonesimulator/NamIOS.app screenshots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
