@@ -31,8 +31,8 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: c++23
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST"
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Engine/DSP $(SRCROOT)/Engine/Bridge $(SRCROOT)/Engine/Audio $(SRCROOT)/build-ios/_deps/namcore-src/NAM $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/eigen $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/nlohmann $(SRCROOT)/build-ios/_deps/namcore-src/Dependencies/AudioDSPTools/dsp"
-        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/build-ios/Release-iphoneos"
-        OTHER_LDFLAGS: "$(inherited) -force_load $(SRCROOT)/build-ios/Release-iphoneos/libnamcore.a"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/build-ios/Release$(EFFECTIVE_PLATFORM_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -force_load $(SRCROOT)/build-ios/Release$(EFFECTIVE_PLATFORM_NAME)/libnamcore.a"
     postBuildScripts:
       - name: Bundle third-party notices
         script: /bin/bash "$SRCROOT/Scripts/bundle-notices.sh"

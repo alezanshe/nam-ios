@@ -36,3 +36,14 @@ jobs:
           name: unsigned-ios-ipa
           path: NamIOS.ipa
           if-no-files-found: error
+
+      - name: Build simulator app and capture UI screenshots
+        run: |
+          cmake --build build-ios --config Release --target namcore --parallel 2 -- -sdk iphonesimulator
+          xcodebuild -project NamIOS.xcodeproj -scheme NamIOS -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -derivedDataPath build-sim build
+          bash Scripts/capture-screenshots.sh build-sim/Build/Products/Release-iphonesimulator/NamIOS.app screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: screenshots/*.png
+          if-no-files-found: error

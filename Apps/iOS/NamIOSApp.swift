@@ -50,6 +50,7 @@ struct RigView: View {
     @StateObject private var host = AudioHost()
     @State private var screen: Screen = .rig
     @State private var editor: Editor?
+    private let uiPreview = ProcessInfo.processInfo.arguments.contains("--ui-preview")
     @State private var dragToken = UUID()
     @State private var importing = false
     @State private var presetQuery = ""
@@ -191,7 +192,7 @@ struct RigView: View {
     }
 
     private func autoConnectUSB() async {
-        guard scenePhase == .active, autoStartUSB, !host.busy,
+        guard !uiPreview, scenePhase == .active, autoStartUSB, !host.busy,
               editor == nil, !importing else { return }
         let session = AVAudioSession.sharedInstance()
         if session.category != .playAndRecord {
@@ -834,7 +835,7 @@ struct RigView: View {
                     case .gate:
                         gateControls
                     case .model(let index):
-                        if host.assetNames[index] != nil {
+                        if uiPreview || host.assetNames[index] != nil {
                             modelControls(index)
                         }
                         assetPicker(target)
@@ -1137,6 +1138,16 @@ struct RigView: View {
             refreshPresets()
             if let data = UserDefaults.standard.data(forKey: "midi.bindings.v1"),
                let saved = try? JSONDecoder().decode([MIDIBinding].self, from: data) { bindings = saved }
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ui-tab=") }) {
+                switch String(arg.dropFirst("--ui-tab=".count)) {
+                case "rig": screen = .rig
+                case "live": screen = .live
+                case "library": screen = .library
+                case "setup": screen = .setup
+                case "editor": screen = .rig; editor = .model(0)
+                default: break
+                }
+            }
         }
         .task {
             while !Task.isCancelled {
